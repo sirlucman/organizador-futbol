@@ -4,7 +4,7 @@
 >
 > **Reviewers:** *pending*
 >
-> **Spec:** [PAGINADO_PARTIDOS_SPEC.md](./PAGINADO_PARTIDOS_SPEC.md) · **Implementation plan:** *not yet written*
+> **Spec:** [PAGINADO_PARTIDOS_SPEC.md](./PAGINADO_PARTIDOS_SPEC.md) · **Implementation plan:** [PAGINADO_PARTIDOS_IMPLEMENTATION_PLAN.md](./PAGINADO_PARTIDOS_IMPLEMENTATION_PLAN.md)
 
 ## 1. TL;DR
 
