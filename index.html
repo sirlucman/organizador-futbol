@@ -1598,18 +1598,17 @@
   // partidos por página en `partidosPorPagina` (paginado-partidos TD-02). Las dos escrituras van con
   // `merge`, así que cada una toca sólo su campo y ninguna pisa a la otra, ni desde otra pestaña de
   // la misma cuenta (FR-043, FR-044). `leer` devuelve `{ value, partidosPorPagina }` con lo que haya,
-  // o null sin sesión, sin documento o ante un error; los dos `guardar` no tragan el error, igual que
-  // window.storage.set: el arrastre lo necesita (orden-por-columnas FR-047).
+  // o null sin sesión o sin documento. Ninguna de las tres traga el error, igual que
+  // window.storage.set: el arrastre lo necesita (orden-por-columnas FR-047), y quien lee tiene que
+  // distinguir "no hay preferencia" de "no se pudo leer" (orden-por-columnas FR-059).
   window.preferenciaDeOrden = {
     leer: async () => {
       const cuenta = auth && auth.currentUser;
       if(!db || !cuenta) return null;
-      try{
-        const doc = await db.collection('preferenciasOrden').doc(cuenta.uid).get();
-        if(!doc.exists) return null;
-        const d = doc.data();
-        return { value: d.value, partidosPorPagina: d.partidosPorPagina };
-      }catch(e){ console.error('Firestore get error (preferencia de orden):', e); return null; }
+      const doc = await db.collection('preferenciasOrden').doc(cuenta.uid).get();
+      if(!doc.exists) return null;
+      const d = doc.data();
+      return { value: d.value, partidosPorPagina: d.partidosPorPagina };
     },
     guardar: async (valor) => {
       const cuenta = auth && auth.currentUser;
@@ -2043,6 +2042,9 @@
   // Salen de su preferencia al arrancar (FR-041) y vuelven a ella al cambiar (FR-045).
   let ordenActivo = 'manual';
   let ordenManualCuenta = [];
+  // FR-059 — true cuando la lectura de la preferencia falló al arrancar: esta sesión no conoce el
+  // orden manual guardado, así que no escribe el orden hasta recargar. Lo fija cada loadAll.
+  let preferenciaOrdenSinLeer = false;
 
   let currentMatchId = null;
   // paginado-partidos TD-03 — la página del listado de partidos y cuántos partidos entran en cada
@@ -2379,9 +2381,12 @@
       .then(res => (res && res.value) || null)
       .catch(e => { console.error('No se pudo leer ' + clave + ':', e); return null; });
   }
+  // Una lectura fallida no es lo mismo que no tener preferencia: vuelve `{ fallo: true }`, que
+  // muestra Manual y 10 por página como sin documento, pero además impide escribir el orden en
+  // esta sesión (orden-por-columnas FR-059; paginado-partidos FR-046).
   function pedirPreferenciaOrden(){
     return window.preferenciaDeOrden.leer()
-      .catch(e => { console.error('No se pudo leer la preferencia de orden:', e); return null; });
+      .catch(e => { console.error('No se pudo leer la preferencia de orden:', e); return { fallo: true }; });
   }
 
   /* `alPintar` es el aviso de que ya está en pantalla todo lo que se ve. El arranque lo usa para
@@ -2412,6 +2417,7 @@
     // El orden de la cuenta, antes del primer pintado (orden-por-columnas FR-054). Lo que no se
     // entiende cae a Manual sin avisar ni reescribir nada (FR-043, FR-055, FR-056).
     ({ modo: ordenActivo, ordenManual: ordenManualCuenta } = normalizarPreferenciaOrden(crudo.preferenciaOrden && crudo.preferenciaOrden.value));
+    preferenciaOrdenSinLeer = !!(crudo.preferenciaOrden && crudo.preferenciaOrden.fallo); // FR-059
     // La cantidad de partidos por página viaja en la misma lectura (paginado-partidos TD-09,
     // TC-010). Sin documento, ante un error o con un valor que no es una de las cuatro, 10 (FR-042, FR-046).
     partidosPorPagina = normalizarPartidosPorPagina(crudo.preferenciaOrden && crudo.preferenciaOrden.partidosPorPagina);
@@ -3018,7 +3024,10 @@
 
   // orden-por-columnas TD-03 — cada escritura manda el modo y el orden manual juntos: así elegir
   // una columna conserva el orden manual guardado sin leerlo antes (FR-039).
+  // FR-059 — si la lectura del arranque falló, `ordenManualCuenta` no es el guardado: escribirlo lo
+  // borraría. No se escribe y no se avisa; la lista cambia sólo en pantalla, como en FR-046.
   function guardarPreferenciaOrden(){
+    if(preferenciaOrdenSinLeer) return Promise.resolve();
     return window.preferenciaDeOrden.guardar(JSON.stringify({ modo: ordenActivo, ordenManual: ordenManualCuenta }));
   }
 

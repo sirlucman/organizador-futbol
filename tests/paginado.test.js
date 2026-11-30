@@ -249,11 +249,16 @@ async function main() {
     eq(P.normalizarPartidosPorPagina(leida.partidosPorPagina), 10, 'la cantidad perdida vale 10 (S-10b, riesgo aceptado de D-04)');
   });
 
-  await prueba('paginado/S-04a: leer devuelve null sin documento y ante un error, y guardar la cantidad no traga el error', async () => {
+  await prueba('paginado/S-04a: leer devuelve null sin documento y propaga un error de lectura, y guardar la cantidad no traga el error', async () => {
     const almacen = almacenFalso();
     eq(await pestania(almacen, 'u-a').preferenciaDeOrden.leer(), null, 'sin documento, null (FR-003)');
     almacen.fallar = true;
-    eq(await pestania(almacen, 'u-a').preferenciaDeOrden.leer(), null, 'ante un error de lectura, null (FR-046)');
+    /* El error llega a pedirPreferenciaOrden, que lo vuelve { fallo: true }: la cantidad cae a 10
+       igual (FR-046, escenario paginado-recordar-falla de tests/layout.test.js), y el orden no se
+       escribe en esa sesión (orden-por-columnas FR-059). */
+    let leyoConError = false;
+    try { await pestania(almacen, 'u-a').preferenciaDeOrden.leer(); } catch (e) { leyoConError = true; }
+    ok(leyoConError, 'ante un error de lectura, leer lo propaga en vez de devolver null (orden-por-columnas FR-059)');
     let tiro = false;
     try { await pestania(almacen, 'u-a').preferenciaDeOrden.guardarPartidosPorPagina(25); } catch (e) { tiro = true; }
     ok(tiro, 'guardar la cantidad propaga el error, para que el llamador lo registre (FR-045c)');
