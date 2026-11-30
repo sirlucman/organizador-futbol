@@ -430,6 +430,12 @@ Esto salda la deuda `[UNVERIFIED]` del Concept §5.2.
   nuevo sin esperar a que termine de guardarse.
 - **FR-058** — If falla guardar un arrastre, then el sistema volverá a mostrar el orden activo
   y el orden manual que la cuenta tenía antes del arrastre (conserva `FR-053` de OJ).
+- **FR-059** — If falla leer la preferencia al arrancar, then el sistema mostrará Manual sin
+  mostrar ningún error, y hasta que la cuenta recargue no escribirá el orden: elegir una columna,
+  elegir un sentido o soltar una fila cambian la lista en pantalla sin guardarse, como en
+  `FR-046`. Así el orden manual guardado, que esa sesión no pudo leer, no se reemplaza por uno
+  que la cuenta no ve (`FR-039`). Guardar la cantidad de partidos por página no escribe el orden
+  y no se ve afectado.
 
 Los IDs `FR-050`–`FR-053` no se usan, para no confundirse con los de OJ que esta Spec cita.
 
@@ -606,6 +612,19 @@ Ninguno sin escenario padre: los bordes viven como variantes en §9.1.
 - `S-20e [failure]` — una petición sin sesión intenta leer o escribir cualquier preferencia → rechazado.
 - `S-20f [boundary]` — cada cuenta lee y escribe la suya → concedido.
 
+#### Scenario S-21 — La lectura de la preferencia falla al arrancar (covers FR-039, FR-059)
+
+- **Given** una cuenta con un orden manual guardado, y la lectura de su preferencia falla al
+  arrancar (red caída, permiso negado)
+- **When** toca el título "PJ"
+- **Then** la lista se ordena por PJ en pantalla, sin ningún aviso
+- **And** la preferencia guardada no recibe ninguna escritura
+
+**Variants:**
+
+- `S-21a [failure]` — en esa misma sesión suelta una fila sobre otra → la lista cambia en pantalla, no se escribe nada y no hay aviso de error (`FR-059`).
+- `S-21b [boundary]` — después recarga y la lectura funciona → ve su orden manual guardado, intacto (`FR-039`).
+
 ## 10. Data model & external contracts
 
 ### 10.1 Domain entities (conceptual)
@@ -658,8 +677,8 @@ erDiagram
 
 ### 11.1 Functional acceptance
 
-- **AC-01** — `S-01` a `S-09` y sus variantes pasan contra un arranque de la app con datos
-  de prueba (covers `FR-001`–`FR-049` y `FR-054`–`FR-058`).
+- **AC-01** — `S-01` a `S-09`, `S-21` y sus variantes pasan contra un arranque de la app con
+  datos de prueba (covers `FR-001`–`FR-049` y `FR-054`–`FR-059`).
 - **AC-02** — El primer día, con los datos de staging copiados de producción, una cuenta sin
   preferencia ve el listado en el mismo orden que el orden manual compartido de antes de la
   feature (`S-03c`).
@@ -805,6 +824,7 @@ staging y de producción (Concept §12).
 | 2026-10-02 | Lucas Manoukian (claude-opus-5-5) | Initial draft desde el Concept Note. Resuelve con el propietario `OPEN-Q-01`, `02`, `04`, `07`, `09`, `10`, `11`, `12`, `13` y `14`; `OPEN-Q-05` pasa al Plan; agrega `OPEN-Q-15` y `OPEN-Q-16`. CWE Top 25 2025 consultado en vivo. Self-critique: skipped. |
 | 2026-10-02 | Lucas Manoukian (claude-opus-5-5) | Incorpora la crítica [`ORDEN_POR_COLUMNAS_SPEC_CRITIQUE_2026-10-02_sonnet-5-5.md`](./ORDEN_POR_COLUMNAS_SPEC_CRITIQUE_2026-10-02_sonnet-5-5.md) (1🔴 / 7🟡 / 6🔵). 🔴 4: la Declaración de reemplazo suma §1, §5.1, `FR-001`/`002`/`010`/`011`/`012`/`050`/`051` por separado, `NFR-001`–`003`, `S-02`/`S-03` (en el disparador), `AC-01`, `AC-10`, `AC-11`, `AC-15`, el riesgo del no-admin y `OPEN-Q-03`, y amplía "No reemplaza". 🟡: 1 (`A-03`), 2 (`NFR-002` por colección), 3 (viñetas 1, 2, 4 y 6; una fila por parte, con la misma redacción que las notas de OJ), 5 (`TC-031` suma los conteos de `tests/layout.test.js`), 6 (`S-01i`, `S-01j`, `S-01k`, rótulos en `S-09`, valores en `S-05c`), 7 (se parten `FR-020`, `FR-041`, `FR-043`–`FR-045`, `FR-047`: nuevos `FR-029`, `FR-054`–`FR-058`), 8 (`FR-039`: elegir una columna conserva el orden manual guardado, según Concept §8.2). 🔵: 9 (`TC-032`, `TC-034` retirados), 10, 11 (`NFR-001` nombra el arranque completo y la repetición; `NFR-003` justifica los 50 ms), 12 (`TC-014`), 13 (sólo `tests/sesion.test.js:261-273`: `tests/reglas.test.js:288-302` es correcto, la tabla cierra en 302), 14 (nombre completo de `CWE-770`; pertenencia a la lista 2025 verificada). Self-critique: no corresponde (incorporación de una crítica independiente). |
 | 2026-10-02 | Lucas Manoukian (claude-opus-5-5) | Dos enmiendas que surgieron al derivar el Implementation Plan, decididas por el propietario: `NFR-004`, `S-08` y `S-08a` cambian `aria-sort` por el nombre accesible del botón, porque `aria-sort` sólo vale dentro de una tabla y el listado no lo es; `FR-027` y la nueva `A-07` registran que Safari de iOS muestra "Ordenar por…" deshabilitada en la lista. Además, por el gate `T-1.D10b` del Plan: `AC-15` enumera `TC-011` y `TC-012`, que el rango `TC-010`–`TC-013` escondía, y `AC-19` declara retirados `TC-032` y `TC-034`. El encabezado enlaza el Plan. Self-critique: skipped (enmienda puntual; el Plan corre su propia crítica). |
+| 2026-11-30 | Lucas Manoukian (claude-opus-5-5) | Cierra el hueco que encontró la auditoría de conformidad del mismo día: la Spec no decía qué pasa si falla leer la preferencia, y el código, ante esa falla, arrancaba con el orden manual vacío y lo escribía encima del guardado en la próxima elección de columna, contra `FR-039`. Decisión del propietario: arreglar el código. Agrega `FR-059` y el escenario de falla `S-21` (`S-21a`, `S-21b`); `AC-01` los suma. No reemplaza nada vigente: `FR-042`, `FR-043` y `FR-055` siguen describiendo la falta de preferencia y la preferencia ilegible. Self-critique: skipped (enmienda puntual). |
 
 ---
 

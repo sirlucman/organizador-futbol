@@ -589,6 +589,9 @@ No aplica — `TD-01`.
 | S-20d `[failure]` | `tests/reglas.test.js` `'orden/S-20d: …'` | integration | Branch 2 |
 | S-20e `[failure]` | `tests/reglas.test.js` `'orden/S-20e: …'` | integration | Branch 2 |
 | S-20f `[boundary]` | `tests/reglas.test.js` `'orden/S-20f: …'` | integration | Branch 2 |
+| S-21 | `tests/layout.test.js` `orden-lectura-falla` | e2e | fix 2026-11-30 |
+| S-21a `[failure]` | `tests/layout.test.js` `orden-lectura-falla` | e2e | fix 2026-11-30 |
+| S-21b `[boundary]` | `tests/layout.test.js` `orden-lectura-falla` | e2e | fix 2026-11-30 |
 
 ### 12.2 Impact Traceability
 
@@ -740,6 +743,7 @@ logra guardar un arrastre y ve el aviso. Ningún dato del plantel ni de los part
 |---|---|---|
 | 2026-10-02 | Lucas Manoukian (claude-opus-5-5) | Initial draft. Resuelve `OPEN-Q-05` (`TD-02`) y `OPEN-Q-15` (`TD-11`, decisión del propietario); `OPEN-Q-16` queda con regla y medición en `T-2.10`. Al derivarlo surgieron dos enmiendas de la Spec, decididas por el propietario y hechas en esta rama: `NFR-004` sin `aria-sort` y `A-07` (menú en iOS). Self-critique: skipped. |
 | 2026-10-02 | Lucas Manoukian (claude-opus-5-5) | Incorpora la crítica [`ORDEN_POR_COLUMNAS_PLAN_CRITIQUE_2026-10-02_sonnet-5-5.md`](./ORDEN_POR_COLUMNAS_PLAN_CRITIQUE_2026-10-02_sonnet-5-5.md) (0🔴 / 7🟡 / 5🔵). 🟡: 1 (una sola firma de `normalizarPreferenciaOrden`), 4 (`getFiltered` y `puedeArrastrar` en §4, `T-2.6`, `T-2.11`), 5 (`A-03` con `[UNVERIFIED]`; `OPEN-Q-17` a `OPEN-Q-19` heredan la deuda de `A-05`, `A-06`, `A-07`), 6 (`T-2.D7` recorre §12.9; `TC-002` pasa a comando en `T-2.D5`), 7 (casos sobre la fuente en el commit que los vuelve verdaderos: `T-2.21` a `T-2.23`), 9 (`T-2.10` ve roja la aserción de contención), 10 (ayudantes de `tests/reglas.test.js` en `T-2.14` y `A-01` corregida). 🔵: 2, 3, 8 (`ORDEN_MODO_LABELS` en `T-2.2`), 11 (diagrama, modelo de ramas confirmado por el propietario, asunto de `T-2.C6`), 12 (a: `R-10`, aceptado por el propietario; b y c: una línea en §16 y en §12.1; d: no aplicada, los escenarios de esos IDs están en §12.1). Self-critique: no corresponde (incorporación de una crítica independiente). |
+| 2026-11-30 | Lucas Manoukian (claude-opus-5-5) | Arreglo de `FR-059` (Spec, mismo día): la auditoría de conformidad encontró que una lectura fallida de la preferencia terminaba borrando el orden manual guardado (`FR-039`). Reemplaza en `TD-02` la frase "o `null` (… o con error …)": `leer()` ahora **propaga** el error, y `pedirPreferenciaOrden` (`TD-14`) lo convierte en `{ fallo: true }`; `loadAll` deja de escribir el orden en esa sesión (`preferenciaOrdenSinLeer`). §12.1 suma `S-21`, `S-21a` y `S-21b` en el escenario `orden-lectura-falla` de `tests/layout.test.js`. |
 
 ---
 
