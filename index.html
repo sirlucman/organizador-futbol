@@ -1546,22 +1546,35 @@
 
   // Preferencia de orden del listado de la cuenta logueada (orden-por-columnas TD-02). Es la
   // única parte de la app que sabe en qué colección vive y que la direcciona por la cuenta; el
-  // resto sólo conoce leer()/guardar(valor). Va aparte de window.storage porque ese documento es
-  // de una cuenta y no del grupo. `leer` devuelve null sin sesión, sin documento o ante un error;
-  // `guardar` no traga el error, igual que window.storage.set: el arrastre lo necesita (FR-047).
+  // resto sólo conoce leer()/guardar(valor)/guardarPartidosPorPagina(n). Va aparte de
+  // window.storage porque ese documento es de una cuenta y no del grupo.
+  //
+  // El documento guarda dos cosas en dos campos: el orden de Jugadores en `value` y la cantidad de
+  // partidos por página en `partidosPorPagina` (paginado-partidos TD-02). Las dos escrituras van con
+  // `merge`, así que cada una toca sólo su campo y ninguna pisa a la otra, ni desde otra pestaña de
+  // la misma cuenta (FR-043, FR-044). `leer` devuelve `{ value, partidosPorPagina }` con lo que haya,
+  // o null sin sesión, sin documento o ante un error; los dos `guardar` no tragan el error, igual que
+  // window.storage.set: el arrastre lo necesita (orden-por-columnas FR-047).
   window.preferenciaDeOrden = {
     leer: async () => {
       const cuenta = auth && auth.currentUser;
       if(!db || !cuenta) return null;
       try{
         const doc = await db.collection('preferenciasOrden').doc(cuenta.uid).get();
-        return doc.exists ? doc.data().value : null;
+        if(!doc.exists) return null;
+        const d = doc.data();
+        return { value: d.value, partidosPorPagina: d.partidosPorPagina };
       }catch(e){ console.error('Firestore get error (preferencia de orden):', e); return null; }
     },
     guardar: async (valor) => {
       const cuenta = auth && auth.currentUser;
       if(!db || !cuenta) throw new Error('Sin sesión: no se puede guardar la preferencia de orden');
-      await db.collection('preferenciasOrden').doc(cuenta.uid).set({ value: valor });
+      await db.collection('preferenciasOrden').doc(cuenta.uid).set({ value: valor }, { merge: true });
+    },
+    guardarPartidosPorPagina: async (n) => {
+      const cuenta = auth && auth.currentUser;
+      if(!db || !cuenta) throw new Error('Sin sesión: no se puede guardar la cantidad por página');
+      await db.collection('preferenciasOrden').doc(cuenta.uid).set({ partidosPorPagina: n }, { merge: true });
     }
   };
 
@@ -1987,6 +2000,11 @@
   let ordenManualCuenta = [];
 
   let currentMatchId = null;
+  // paginado-partidos TD-03 — la página del listado de partidos y cuántos partidos entran en cada
+  // una. Viven sólo en memoria (TC-003): abrir un partido y volver las conserva (FR-051), recargar
+  // las pierde (FR-050). La cantidad sale de la preferencia de la cuenta al arrancar (FR-041).
+  let paginaPartidos = 1;
+  let partidosPorPagina = 10;
   // Id del partido cuya fecha se edita en la ventana de partido, o null = modo alta. Sólo lo
   // escriben abrirVentanaPartido y cerrarVentanaPartido (EDITAR_FECHA_PARTIDO Plan TD-05).
   let partidoEditandoFecha = null;
@@ -2348,7 +2366,10 @@
     motorConfig = admin ? normalizeMotorConfig(leerJson('motorConfig', null)) : defaultMotorConfig();
     // El orden de la cuenta, antes del primer pintado (orden-por-columnas FR-054). Lo que no se
     // entiende cae a Manual sin avisar ni reescribir nada (FR-043, FR-055, FR-056).
-    ({ modo: ordenActivo, ordenManual: ordenManualCuenta } = normalizarPreferenciaOrden(crudo.preferenciaOrden));
+    ({ modo: ordenActivo, ordenManual: ordenManualCuenta } = normalizarPreferenciaOrden(crudo.preferenciaOrden && crudo.preferenciaOrden.value));
+    // La cantidad de partidos por página viaja en la misma lectura (paginado-partidos TD-09,
+    // TC-010). Sin documento, ante un error o con un valor que no es una de las cuatro, 10 (FR-042, FR-046).
+    partidosPorPagina = normalizarPartidosPorPagina(crudo.preferenciaOrden && crudo.preferenciaOrden.partidosPorPagina);
 
     // Puntaje ("scores") por jugador nunca falta en memoria (aunque esté vacío), para que
     // computeAvg/puntajeEnPosicion sigan funcionando igual para "jugador" (que no lo carga —

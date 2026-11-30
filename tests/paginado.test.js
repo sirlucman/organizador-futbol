@@ -59,6 +59,54 @@ function recorrer(total, porPagina) {
   return { lista, visto, paginas };
 }
 
+/* ---------- el bloque de preferencia, recortado de index.html (TD-15) ----------
+   `extraer` sólo reconoce `function`, `const` y `let`, y el bloque es una asignación a `window`:
+   se recorta como lo hace `bloqueDePreferencia` en tests/orden.test.js y se evalúa el texto real,
+   para no probar una copia. */
+function textoDelBloque() {
+  const desde = src.indexOf('window.preferenciaDeOrden = {');
+  const hasta = src.indexOf('\n  };', desde);
+  if (desde < 0 || hasta < desde) throw new Error('no se encuentra el bloque window.preferenciaDeOrden en index.html');
+  return src.slice(desde, hasta + '\n  };'.length);
+}
+const BLOQUE = textoDelBloque();
+
+/* Un almacén falso con la semántica de Firestore: `set` sin opciones reemplaza el documento entero
+   y con `{ merge: true }` toca sólo los campos que trae. Lo comparten todas las pestañas. */
+function almacenFalso() {
+  const docs = new Map();
+  const almacen = {
+    lecturas: 0, escrituras: 0, fallar: false,
+    sembrar: (uid, datos) => docs.set(uid, { ...datos }),
+    leer: uid => docs.get(uid),
+    ref: uid => ({
+      get: async () => {
+        almacen.lecturas++;
+        if (almacen.fallar) throw new Error('no se pudo leer');
+        const d = docs.get(uid);
+        return d ? { exists: true, data: () => ({ ...d }) } : { exists: false, data: () => ({}) };
+      },
+      set: async (obj, opciones) => {
+        if (almacen.fallar) throw new Error('no se pudo guardar');
+        almacen.escrituras++;
+        docs.set(uid, opciones && opciones.merge ? { ...(docs.get(uid) || {}), ...obj } : { ...obj });
+      },
+    }),
+  };
+  return almacen;
+}
+/* Una pestaña: su propio `window`, con el bloque evaluado sobre el `db` y el `auth` compartidos. */
+function pestania(almacen, uid) {
+  const ventana = {};
+  const db = { collection: col => ({ doc: id => { if (col !== 'preferenciasOrden') throw new Error(`colección inesperada: ${col}`); return almacen.ref(id); } }) };
+  const auth = { currentUser: { uid } };
+  const consola = { error: () => {} };
+  new Function('window', 'db', 'auth', 'console', BLOQUE)(ventana, db, auth, consola);
+  return ventana;
+}
+const ORDEN_A = JSON.stringify({ modo: 'goles_desc', ordenManual: [] });
+const ORDEN_B = JSON.stringify({ modo: 'pj_desc', ordenManual: [] });
+
 async function main() {
   console.log('\n\x1b[1mEL CORTE\x1b[0m — qué partidos caen en cada página\n');
 
@@ -157,6 +205,58 @@ async function main() {
     ok(cuerpo.includes('[...matches].sort('), 'renderMatchList ordena una copia de matches (TC-012)');
     ['matches.sort(', 'matches.splice(', 'matches.reverse(', 'matches.length = ', 'matches = '].forEach(t =>
       ok(!cuerpo.includes(t), `renderMatchList no contiene ${JSON.stringify(t)} (TC-012)`));
+  });
+
+  console.log('\n\x1b[1mLAS DOS PREFERENCIAS\x1b[0m — el bloque window.preferenciaDeOrden contra un almacén compartido\n');
+
+  await prueba('paginado/S-10a: dos pestañas de la misma cuenta: A guarda 50, después B guarda un orden, y quedan las dos cosas', async () => {
+    const almacen = almacenFalso();
+    // Lo que dejó otra pestaña: un orden y la cantidad 50.
+    almacen.sembrar('u-a', { value: ORDEN_A, partidosPorPagina: 50 });
+    const b = pestania(almacen, 'u-a');
+    await b.preferenciaDeOrden.guardar(ORDEN_B);
+    eq(almacen.leer('u-a').partidosPorPagina, 50, 'guardar el orden dejó sin cambios la cantidad que guardó otra pestaña (FR-044)');
+    eq(almacen.leer('u-a').value, ORDEN_B, 'el orden es el que guardó B (FR-044)');
+    // Ahora las dos pestañas con la versión nueva, en el orden de S-10a.
+    const a = pestania(almacen, 'u-a');
+    await a.preferenciaDeOrden.guardarPartidosPorPagina(25);
+    eq(almacen.leer('u-a').value, ORDEN_B, 'guardar la cantidad dejó sin cambios el orden (FR-043)');
+    await b.preferenciaDeOrden.guardar(ORDEN_A);
+    const recargada = await pestania(almacen, 'u-a').preferenciaDeOrden.leer();
+    eq(recargada, { value: ORDEN_A, partidosPorPagina: 25 }, 'al recargar, la cantidad de A y el orden de B (FR-043, FR-044)');
+    eq(almacen.escrituras, 3, 'una escritura por guardado, sin leer antes');
+    eq(almacen.lecturas, 1, 'sólo la recarga lee');
+  });
+
+  await prueba('paginado/S-03c: la primera escritura del documento es la de la cantidad: no inventa un orden', async () => {
+    const almacen = almacenFalso();
+    const a = pestania(almacen, 'u-nueva');
+    await a.preferenciaDeOrden.guardarPartidosPorPagina(50);
+    eq(almacen.leer('u-nueva'), { partidosPorPagina: 50 }, 'el documento tiene sólo la cantidad (S-03c)');
+    const leida = await a.preferenciaDeOrden.leer();
+    eq(leida.partidosPorPagina, 50, 'se lee la cantidad (FR-041)');
+    ok(leida.value === undefined, 'sin orden guardado, `value` falta y el orden cae a Manual (S-03c)');
+  });
+
+  await prueba('paginado/S-10b: una pestaña con la versión anterior guarda un orden y borra la cantidad: la versión nueva lee 10 sin romperse', async () => {
+    const almacen = almacenFalso();
+    const nueva = pestania(almacen, 'u-a');
+    await nueva.preferenciaDeOrden.guardarPartidosPorPagina(50);
+    // La pestaña vieja escribe como `guardar` antes de esta feature: el documento entero, sin merge.
+    await almacen.ref('u-a').set({ value: ORDEN_B });
+    const leida = await pestania(almacen, 'u-a').preferenciaDeOrden.leer();
+    eq(leida, { value: ORDEN_B, partidosPorPagina: undefined }, 'la versión nueva lee el documento que dejó la vieja (S-10b)');
+    eq(P.normalizarPartidosPorPagina(leida.partidosPorPagina), 10, 'la cantidad perdida vale 10 (S-10b, riesgo aceptado de D-04)');
+  });
+
+  await prueba('paginado/S-04a: leer devuelve null sin documento y ante un error, y guardar la cantidad no traga el error', async () => {
+    const almacen = almacenFalso();
+    eq(await pestania(almacen, 'u-a').preferenciaDeOrden.leer(), null, 'sin documento, null (FR-003)');
+    almacen.fallar = true;
+    eq(await pestania(almacen, 'u-a').preferenciaDeOrden.leer(), null, 'ante un error de lectura, null (FR-046)');
+    let tiro = false;
+    try { await pestania(almacen, 'u-a').preferenciaDeOrden.guardarPartidosPorPagina(25); } catch (e) { tiro = true; }
+    ok(tiro, 'guardar la cantidad propaga el error, para que el llamador lo registre (FR-045c)');
   });
 
   console.log(`\n${pasaron} pasaron, ${fallos.length} fallaron`);
