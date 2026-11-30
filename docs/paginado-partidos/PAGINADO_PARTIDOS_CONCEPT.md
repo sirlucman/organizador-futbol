@@ -4,7 +4,7 @@
 >
 > **Reviewers:** *pending*
 >
-> **Spec:** *not yet written* · **Implementation plan:** *not yet written*
+> **Spec:** [PAGINADO_PARTIDOS_SPEC.md](./PAGINADO_PARTIDOS_SPEC.md) · **Implementation plan:** *not yet written*
 
 ## 1. TL;DR
 
@@ -168,8 +168,8 @@ usa el mismo Firestore que ya usa. No cruza ningún límite de sistema nuevo.
   `orden-por-columnas` `TD-02` (comentario en
   [index.html:1547-1551](../../index.html#L1547-L1551)): el resto del código
   sólo conoce `leer()` y `guardar(valor)`, y `leer()` devuelve sólo `value`.
-  Guardar el tamaño ahí obliga a ampliar esa interfaz dentro del mismo bloque
-  (`D-04`).
+  Guardar el tamaño ahí obliga a que todo lo que nombre la colección o la
+  cuenta quede dentro del mismo bloque (`D-04`).
 - [index.html:8476-8496](../../index.html#L8476-L8496) — `clearRenderedState`
   vacía a mano el estado en memoria al cerrar sesión (`currentMatchId`,
   `puntajesOcultos`, la solapa activa) para que nada de una cuenta sobreviva
@@ -342,7 +342,7 @@ No hay entidades nuevas. El documento `data/partidos` no cambia.
   Una colección nueva sin su regla queda denegada para todos. Suma además una
   lectura al arranque.
 - **Contra qué se pesó:** reutilizar el documento existente tampoco es gratis.
-  Obliga a ampliar la interfaz `window.preferenciaDeOrden`, que fijó
+  Ata el campo nuevo a la interfaz `window.preferenciaDeOrden`, que fijó
   `orden-por-columnas` `TD-02` y protege `orden/TC-013` (§6.5), y abre la
   ventana de la pestaña vieja (§11).
 - **Decision:** Rejected — el owner eligió el documento existente el
@@ -372,7 +372,7 @@ No hay entidades nuevas. El documento `data/partidos` no cambia.
 | D-01 | Se pagina sólo el listado de la solapa Partidos. El listado de Jugadores no cambia | El owner lo eligió el 2026-11-30, después de sumarlo y sacarlo al ver el choque con el arrastre manual (§9.1) | Easy |
 | D-02 | Opciones de cantidad por página: 10, 25, 50 y 100. Por defecto, 10 | Pedido del owner el 2026-11-30. Reemplaza el 10 / 25 / 50 de `Roadmap.md:89` | Easy |
 | D-03 | La cantidad elegida se recuerda por cuenta, para `admin` y `jugador`, y vale en cualquier dispositivo. Sin sesión no hay listado, así que no hay caso sin cuenta | Elegido por el owner el 2026-11-30 (§9.2). Persistencia en Firestore por `AGENTS.md` (§9.4) | Easy |
-| D-04 | La cantidad se guarda como un campo más del documento `preferenciasOrden/{uid}` que ya tiene cada cuenta. No se agregan colecciones ni reglas de Firestore. Guardar el orden no puede borrar la cantidad, y guardar la cantidad no puede borrar el orden; un documento que sólo tiene uno de los dos vale con el otro en su valor por defecto. Se lee en la misma lectura de arranque que el orden. La lectura y la escritura del campo nuevo viven dentro de `window.preferenciaDeOrden`, que se amplía (`orden-por-columnas` `TD-02`, `orden/TC-013`). Se acepta que, mientras alguien tenga abierta una pestaña con la versión anterior, guardar el orden desde ahí borre la cantidad hasta que esa pestaña se recargue | Confirmada por el owner el 2026-11-30, después de conocer el costo de la interfaz y el de la pestaña vieja (§9.3, §17). Evita publicar reglas a mano y mantiene una sola lectura al arranque (`orden-por-columnas` `NFR-002`). La regla vigente no restringe campos (§6.5). El nombre del documento queda impreciso | Medium — cambiar de documento después implica migrar los valores guardados, publicar reglas y volver a tocar la interfaz que protege `orden/TC-013` |
+| D-04 | La cantidad se guarda como un campo más del documento `preferenciasOrden/{uid}` que ya tiene cada cuenta. No se agregan colecciones ni reglas de Firestore. Guardar el orden no puede borrar la cantidad, y guardar la cantidad no puede borrar el orden; un documento que sólo tiene uno de los dos vale con el otro en su valor por defecto. Se lee en la misma lectura de arranque que el orden. Todo código que nombre la colección o la cuenta vive dentro de `window.preferenciaDeOrden` (`orden-por-columnas` `TD-02`, `orden/TC-013`); si esa interfaz se amplía o no lo decide el Plan *(enmendado al escribir la Spec: antes decía que se amplía, pero el orden ya se guarda como un paquete JSON en `value`, [index.html:2946-2948](../../index.html#L2946-L2948), y la lectura ignora las claves que no conoce, [index.html:2874-2886](../../index.html#L2874-L2886), así que hay al menos un camino que no la toca)*. Se acepta que, mientras alguien tenga abierta una pestaña con la versión anterior, guardar el orden desde ahí borre la cantidad hasta que esa pestaña se recargue | Confirmada por el owner el 2026-11-30, después de conocer el costo de la interfaz y el de la pestaña vieja (§9.3, §17). Evita publicar reglas a mano y mantiene una sola lectura al arranque (`orden-por-columnas` `NFR-002`). La regla vigente no restringe campos (§6.5). El nombre del documento queda impreciso | Medium — cambiar de documento después implica migrar los valores guardados, publicar reglas y volver a tocar la interfaz que protege `orden/TC-013` |
 | D-05 | El paginado sólo corta lo que se dibuja. No cambia cómo se cargan ni cómo se ordenan los partidos, ni el motor | Simplicidad ante todo; todos los partidos ya llegan en un documento (§4) | Easy |
 | D-06 | La página actual vive en memoria y no se guarda. (a) Entrar a un partido y volver conserva la página. (b) Recargar vuelve a la 1, aunque la cantidad por página sí se recuerde | (a) Elegido por el owner el 2026-11-30, primera ronda. (b) Confirmado por el owner el 2026-11-30, tercera ronda (§17): al recargar se ven los más recientes | Easy |
 | D-07 | Lo visual se arma sólo con piezas del design system, que no tiene paginador propio, sin inventar colores, radios ni sombras. Números en dígitos tabulares. Cuántos números se ven y dónde va la elipsis lo fija la Spec. Asignación propuesta, `[INFERRED — elegida al redactar; la Spec puede cambiarla dentro del design system]`: Anterior y Siguiente con la forma de `Button` `tertiary`; los números con la forma de `IconButton` `outline`; "Resultados por página" con el desplegable `.filter-select` que ya usa Jugadores; el texto "Mostrando X–Y de N partidos" en el tono atenuado de los textos secundarios | Pedido del owner: "usá componentes del design system nuestro". Es el paso 2 del orden de resolución de `AGENTS.md` (combinación de tokens existentes) | Easy |
@@ -456,12 +456,11 @@ que si el paginado ayuda en la práctica lo juzga el owner.
 - **Declaración de reemplazo (`AGENTS.md`):** no hay parte de un spec
   vigente que reemplazar. `001-organizacion-partidos` no fija cómo se muestra
   el listado, y `orden-por-columnas` deja libre la forma del documento de
-  preferencia (§6.5). La Spec sí declara que **modifica**, de
-  `orden-por-columnas`: la interfaz de `window.preferenciaDeOrden` (`TD-02`
-  del Plan; `leer()` deja de devolver sólo el orden y `guardar` deja de
-  reemplazar el documento entero), y lo que guarda `preferenciasOrden/{uid}`.
-  Declara también que respeta `TC-014`, `NFR-002` y `orden/TC-013` (todo
-  dentro del bloque).
+  preferencia (§6.5). La Spec sí declara que **amplía**, de
+  `orden-por-columnas`, lo que guarda `preferenciasOrden/{uid}`, y que
+  respeta `TC-014`, `NFR-002` y `orden/TC-013` (todo dentro del bloque). Si la
+  interfaz de `window.preferenciaDeOrden` (`TD-02` de su Plan) cambia, lo
+  declara el Plan.
 - **Para la Spec:** escenarios de que guardar una preferencia no borre la
   otra, en los dos órdenes y con la cantidad como primera escritura del
   documento (§11); de un documento viejo con sólo el orden, que da 10; de un
@@ -514,6 +513,7 @@ que si el paginado ayuda en la práctica lo juzga el owner.
 | 2026-11-30 | Lucas Manoukian (claude-opus-5-5) | Initial draft. Self-critique: skipped (first-run baseline). |
 | 2026-11-30 | Lucas Manoukian (claude-opus-5-5) | Autocrítica contra la rúbrica, mismo modelo que el autor. 🔴 resueltos: el `[UNVERIFIED]` de WCAG tenía un motivo no válido ("no se volvió a consultar"); se verificó en vivo contra w3.org (4.1.2 nivel A, 2.5.5 nivel AAA con 44 × 44 px). Tres citas de `index.html` corridas de línea, verificadas una por una y corregidas: `renderMatchList` 7581-7616, `matchResultSummaryHtml` 7619-7659, el arrastre 3012-3013; el marcado del listado acotado a 1333-1341. 🟡 resueltos: los dos "revisar" del handoff se resolvieron leyendo los specs (`001` no fija el listado; `orden-por-columnas` `TC-014` y línea 790 dejan libre la forma del documento, `NFR-002` se respeta), con citas nuevas en §6.5; la afirmación del "paginador habitual" no tenía fuente y queda `[INFERRED]`. 🔵 aceptado sin cambio: las señales de éxito de §12 son cualitativas, como en las demás features del repo, porque la app no mide uso. Self-critique: passed (2🔴 / 2🟡 / 1🔵). |
 | 2026-11-30 | Lucas Manoukian (claude-opus-5-5) | Enmiendas desde la crítica independiente [`PAGINADO_PARTIDOS_CONCEPT_CRITIQUE_2026-11-30_sonnet-5-5.md`](./PAGINADO_PARTIDOS_CONCEPT_CRITIQUE_2026-11-30_sonnet-5-5.md) (CHANGES REQUESTED, 1🔴 / 4🟡 / 4🔵), cada hallazgo verificado contra el código antes de aplicarlo; los nueve se confirmaron. 🔴 hallazgo 7: `D-04` declara que amplía la interfaz `window.preferenciaDeOrden` (`orden-por-columnas` `TD-02`), que todo vive dentro del bloque por `orden/TC-013` (`tests/orden.test.js:338-346`) y que se acepta la pestaña vieja; §9.3 pesa los dos costos; §11 suma dos riesgos; §16 declara la modificación. 🟡 hallazgo 3: el owner confirmó `D-04`. 🟡 hallazgo 4: `D-06` partida en (a) y (b), confirmada (b) por el owner; la asignación de `D-07` queda `[INFERRED]`; `D-08` confirmada por el owner. 🟡 hallazgo 5: `D-10` nueva (cerrar sesión), con riesgo y escenario; variante del documento con un solo campo en §16. 🟡 hallazgo 6: `OPEN-Q-02` suma editar la fecha; `editar-fecha-partido` `FR-042`/`FR-050` en *Prior-art*; riesgo de los tests de `layout.test.js`, medido (5 partidos de ejemplo). 🔵 hallazgo 1: `7593`, `7581-7616` (en el resto del documento; la fila anterior de este registro también quedó con 7616 por un reemplazo en bloque: decía 7617), "casi diez años". 🔵 hallazgo 2: la cobertura de `tests/reglas.test.js` se describe como es (`570-590`, `S-20c`, `S-20f`) y la extensión a un campo nuevo queda `[INFERRED]`. 🔵 hallazgo 8: §12 con señales comprobables; la cita de `ocultar-puntajes` §9.3 corregida. 🔵 hallazgo 9: `OPEN-Q-08` (foco, scroll, anuncio). Además, el autor corrigió "no aparece nada" sobre la búsqueda en el design system: aparece "siguiente" en `readme.md:79`, ajeno. Self-critique: skipped (enmienda desde una crítica independiente ya hecha). |
+| 2026-11-30 | Lucas Manoukian (claude-opus-5-5) | Enmienda al escribir la Spec ([`PAGINADO_PARTIDOS_SPEC.md`](./PAGINADO_PARTIDOS_SPEC.md)). `D-04` dejaba fijado que la interfaz `window.preferenciaDeOrden` se amplía; al leer cómo se guarda el orden (un paquete JSON en `value`, `index.html:2946-2948`, cuya lectura ignora claves desconocidas, `index.html:2874-2886`) se vio que hay un camino que no la toca. `D-04` pasa a fijar sólo la restricción (`orden/TC-013`) y deja el cómo al Plan. Los `OPEN-Q-01` a `OPEN-Q-08` se resuelven en la Spec con respuestas del owner del mismo día. Self-critique: skipped (enmienda puntual). |
 
 ---
 
