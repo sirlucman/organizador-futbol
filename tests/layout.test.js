@@ -1203,6 +1203,241 @@ async function filaConNombresA1200(page, marcador, etiqueta) {
   }, [marcador, etiqueta]);
 }
 
+/* ------------------------------------------------ el paginado de partidos (docs/paginado-partidos)
+   Los escenarios `paginado-*` reemplazan los partidos del fixture por `n` partidos semanales hacia
+   atrás desde el 2026-11-26 (Implementation Plan TD-16): el fixture trae 7, una sola página, y la
+   Spec necesita 10, 11, 41, 48, 100, 120 y 500. Los ids van `m-pag-001` (el más reciente) a
+   `m-pag-NNN`, así que el orden esperado del listado es el de los ids. La cantidad guardada se
+   siembra como campo propio del documento de preferencia, con `campos:preferenciasOrden/<uid>`.
+   `porFecha` pone esa cantidad de partidos seguidos en la misma fecha: entre fechas iguales el
+   listado sigue el orden guardado (editar-fecha-partido FR-050), así que sólo con fechas repetidas
+   un cambio en el orden de `matches` se ve en pantalla (paginado/TC-012). */
+const ORDEN_GOLES = JSON.stringify({ modo: 'goles_desc', ordenManual: [] });
+const MARCADO_PAGINADO = '<img src=x onerror="window.__xss=1">';
+const idPag = i => `m-pag-${String(i).padStart(3, '0')}`;
+const idsPag = (desde, hasta) => Array.from({ length: Math.max(0, hasta - desde + 1) }, (_, i) => idPag(desde + i));
+const textoPag = (desde, hasta, total) => `Mostrando ${desde}–${hasta} de ${total} ${total === 1 ? 'partido' : 'partidos'}`;
+function conPartidos(n, campos, extra = {}, { porFecha = 1 } = {}) {
+  return datos => {
+    const molde = JSON.parse(datos.partidos).find(m => m.id === 'm-sin-equipos');
+    const base = Date.UTC(2026, 10, 26);
+    datos.partidos = JSON.stringify(Array.from({ length: n }, (_, i) =>
+      ({ ...molde, id: idPag(i + 1), fecha: new Date(base - Math.floor(i / porFecha) * 7 * 86400000).toISOString().slice(0, 10) })));
+    if (campos) datos['campos:preferenciasOrden/u-test'] = campos;
+    Object.assign(datos, extra);
+  };
+}
+function datosPaginado(n, campos, extra) { const d = docsDesde(); conPartidos(n, campos, extra)(d); return d; }
+
+/* Lo que se ve del listado y de su paginador. "Visible" es tener caja: lo que está dentro de un
+   `display: none` no la tiene. */
+const LEER_PAGINADOR = () => {
+  const visible = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+  const nav = document.querySelector('#matchPaginador nav.paginador');
+  const boton = l => document.querySelector(`#matchPaginador button[aria-label="${l}"]`);
+  const paso = b => (b && visible(b) ? { deshabilitado: b.disabled } : null);
+  const actual = nav && nav.querySelector('.paginador-num[aria-current="page"]');
+  const compacto = nav && nav.querySelector('.paginador-compacto');
+  const texto = nav && nav.querySelector('.paginador-texto');
+  const select = document.getElementById('partidosPorPagina');
+  const anuncio = document.getElementById('matchPaginadorAnuncio');
+  const lista = document.getElementById('matchList');
+  return {
+    hay: !!nav,
+    vacio: !!document.querySelector('#matchList .empty-state'),
+    paginadorHtml: (document.getElementById('matchPaginador') || { innerHTML: null }).innerHTML,
+    texto: texto ? texto.textContent.trim() : null,
+    tarjetas: [...document.querySelectorAll('#matchList .match-card')].map(c => ((c.getAttribute('onclick') || '').match(/'([^']+)'/) || [])[1]),
+    anterior: paso(boton('Página anterior')),
+    siguiente: paso(boton('Página siguiente')),
+    numeros: nav ? [...nav.querySelectorAll('.paginador-num, .paginador-elipsis')].filter(visible).map(x => x.textContent.trim()).join(' ') : '',
+    actual: actual && visible(actual) ? actual.textContent.trim() : null,
+    compacto: visible(compacto) ? compacto.textContent.trim() : null,
+    cantidad: select && visible(select) ? select.value : null,
+    foco: document.activeElement ? document.activeElement.id : null,
+    anuncio: anuncio ? anuncio.textContent : null,
+    listaTop: lista ? lista.getBoundingClientRect().top : null,
+    scrollY: window.scrollY,
+    scrollMax: document.documentElement.scrollHeight - window.innerHeight,
+    escrituras: window.__escrituras.slice(window.__escrituras_base || 0),
+  };
+};
+const leerPaginador = page => page.evaluate(LEER_PAGINADOR);
+async function irAPagina(page, n) {
+  await page.click(`#matchPaginador button[aria-label="Página ${n}"]`, { timeout: 3000 });
+  await page.waitForTimeout(150);
+}
+async function elegirCantidad(page, n) {
+  await page.selectOption('#partidosPorPagina', String(n));
+  await page.waitForTimeout(200);
+}
+async function aPartidos(otra) { await irAPestania(otra, 'Partidos'); }
+
+/* La página que se espera: qué tarjetas, qué texto y qué número marcado. */
+function revisarPagina(r, { desde, hasta, total, actual }, id) {
+  const problemas = [];
+  const esperadas = idsPag(desde, hasta);
+  if (JSON.stringify(r.tarjetas) !== JSON.stringify(esperadas)) problemas.push(`el listado muestra ${r.tarjetas.length} tarjetas (${r.tarjetas.slice(0, 2).join(', ')}…) y tendría que mostrar ${esperadas.length}, de ${esperadas[0]} a ${esperadas[esperadas.length - 1]} (FR-001, FR-002, ${id})`);
+  if (r.texto !== textoPag(desde, hasta, total)) problemas.push(`el texto dice ${JSON.stringify(r.texto)} y tendría que decir ${JSON.stringify(textoPag(desde, hasta, total))} (FR-011, ${id})`);
+  if (actual !== undefined && r.actual !== actual && r.compacto === null) problemas.push(`la página marcada como actual es ${JSON.stringify(r.actual)} y tendría que ser ${JSON.stringify(actual)} (FR-016a, ${id})`);
+  return problemas;
+}
+/* Después de una acción de la cuenta en el paginador: la vista arriba del listado, el foco en el
+   listado y el texto nuevo en la región de anuncios (FR-033 a FR-035). Que la vista "suba" es que
+   el borde de arriba del listado quede en el borde de arriba de la ventana, salvo que la página no
+   dé para tanto: entonces quedó en el fondo. */
+function revisarTrasCambio(r, texto, id) {
+  const problemas = [];
+  const arriba = Math.abs(r.listaTop) <= 1 || (r.listaTop > 0 && r.scrollY >= r.scrollMax - 1);
+  if (!arriba) problemas.push(`la vista no subió al principio del listado: su borde de arriba queda a ${Math.round(r.listaTop)}px (FR-033, ${id})`);
+  if (r.foco !== 'matchList') problemas.push(`el foco quedó en ${JSON.stringify(r.foco)} y no en el listado (FR-034, ${id})`);
+  if (r.anuncio !== texto) problemas.push(`la región de anuncios dice ${JSON.stringify(r.anuncio)} y tendría que decir ${JSON.stringify(texto)} (FR-035, ${id})`);
+  return problemas;
+}
+const alPie = page => page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+
+/* La apariencia del paginador en la vista ancha, en la página 1 de 5, leída del estilo computado
+   con una aserción por requisito (Spec AC-23), y el contraste de cada texto contra el fondo sobre
+   el que se dibuja (NFR-008, AC-14). Los colores son los de los tokens del :root de index.html. */
+const ESTILO_PAGINADOR = () => {
+  const SLATE = 'rgb(55, 65, 81)', INK = 'rgb(17, 24, 39)', CHALK = 'rgb(255, 255, 255)';
+  const PALE = 'rgb(228, 240, 196)', DEEP = 'rgb(42, 93, 10)', PITCH = 'rgb(133, 182, 50)';
+  const problemas = [];
+  const cs = e => getComputedStyle(e);
+  const caja = e => e.getBoundingClientRect();
+  const visible = e => !!e && e.getClientRects().length > 0;
+  const nav = document.querySelector('#matchPaginador nav.paginador');
+  if (!nav) return ['no hay nav.paginador debajo del listado (FR-010)'];
+  const texto = nav.querySelector('.paginador-texto'), fila = nav.querySelector('.paginador-fila'), tamano = nav.querySelector('.paginador-tamano');
+  const label = nav.querySelector('label[for="partidosPorPagina"]'), select = nav.querySelector('#partidosPorPagina');
+  const ant = nav.querySelector('button[aria-label="Página anterior"]'), sig = nav.querySelector('button[aria-label="Página siguiente"]');
+  const nums = [...nav.querySelectorAll('.paginador-num')];
+  const actual = nav.querySelector('.paginador-num[aria-current="page"]');
+  const compacto = nav.querySelector('.paginador-compacto');
+  if ([texto, fila, tamano, label, select, ant, sig, actual, compacto].some(x => !x) || !nums.length) return ['falta una pieza del paginador: el texto, la fila de paso, el selector, Anterior, Siguiente, los números o el texto compacto (FR-010a)'];
+
+  const tarjetas = [...document.querySelectorAll('#matchList .match-card')];
+  const ultima = tarjetas[tarjetas.length - 1];
+  if (!ultima || caja(nav).top < caja(ultima).bottom - 0.5) problemas.push('el paginador no está debajo de la última tarjeta (FR-010)');
+  if (cs(nav).backgroundColor !== 'rgba(0, 0, 0, 0)' || cs(nav).backgroundImage !== 'none') problemas.push(`el paginador tiene fondo propio, ${cs(nav).backgroundColor} (FR-010)`);
+  if (['Top', 'Right', 'Bottom', 'Left'].some(l => parseFloat(cs(nav)[`border${l}Width`]) > 0)) problemas.push('el paginador tiene borde propio (FR-010)');
+  if (cs(nav).boxShadow !== 'none') problemas.push('el paginador tiene sombra propia (FR-010)');
+
+  if (!(caja(texto).bottom <= caja(fila).top + 0.5 && caja(fila).bottom <= caja(tamano).top + 0.5)) problemas.push('los bloques no van, de arriba abajo, texto, fila de paso y selector (FR-010a)');
+  if (!['left', 'start'].includes(cs(texto).textAlign) || Math.abs(caja(texto).left - caja(nav).left) > 1) problemas.push('el texto "Mostrando…" no está alineado a la izquierda (FR-010b)');
+  const medioNumeros = (caja(nums[0]).left + caja(nums[nums.length - 1]).right) / 2;
+  const medioHueco = (caja(ant).right + caja(sig).left) / 2;
+  if (Math.abs(medioNumeros - medioHueco) > 2) problemas.push(`los números no están centrados entre Anterior y Siguiente: su centro está a ${Math.round(medioNumeros - medioHueco)}px del centro del hueco (FR-010c)`);
+  const tamLabel = caja(label), tamSelect = caja(select);
+  if (!(tamLabel.right <= tamSelect.left && Math.abs(tamLabel.left - caja(tamano).left) <= 1 && Math.abs(tamSelect.right - caja(tamano).right) <= 1)) problemas.push('el rótulo no está a la izquierda y el desplegable a la derecha de su fila (FR-018, FR-018a)');
+
+  [[texto, 'el texto "Mostrando…"'], [label, 'el rótulo "Resultados por página"'], [compacto, 'el texto "Página p de P"']].forEach(([e, n]) => {
+    if (cs(e).color !== SLATE) problemas.push(`${n} está en ${cs(e).color} y no en --slate (FR-011b)`);
+  });
+  [[texto, 'el texto "Mostrando…"'], [compacto, 'el texto "Página p de P"'], ...nums.map(b => [b, `el botón ${b.textContent.trim()}`])].forEach(([e, n]) => {
+    if (!cs(e).fontVariantNumeric.includes('tabular-nums')) problemas.push(`${n} no usa dígitos tabulares (FR-011c)`);
+  });
+  [[ant, 'Anterior'], [sig, 'Siguiente']].forEach(([b, n]) => {
+    const s = cs(b), r = caja(b);
+    if (s.backgroundColor !== CHALK) problemas.push(`${n} tiene fondo ${s.backgroundColor} y no --chalk (FR-012b)`);
+    if (s.borderTopColor !== INK || s.borderTopWidth !== '1px' || s.borderTopStyle !== 'solid') problemas.push(`${n} no tiene borde de 1px en --ink (FR-012b)`);
+    if (s.borderTopLeftRadius !== '24px') problemas.push(`${n} tiene radio ${s.borderTopLeftRadius} y no 24px (FR-012b)`);
+    if (r.height < 48) problemas.push(`${n} mide ${Math.round(r.height)}px de alto (FR-012b)`);
+    if (s.fontSize !== '16px' || s.fontWeight !== '600') problemas.push(`${n} tiene letra de ${s.fontSize} y peso ${s.fontWeight}, no 16px y 600 (FR-012b)`);
+    const t = b.querySelector('.paginador-paso-texto');
+    if (!visible(t) || t.textContent.trim() !== n) problemas.push(`${n} no muestra su palabra en la vista ancha (FR-012b)`);
+    if (visible(b.querySelector('svg'))) problemas.push(`${n} muestra la flecha en la vista ancha (FR-012b)`);
+  });
+  nums.forEach(b => {
+    const s = cs(b), r = caja(b), n = `el botón ${b.textContent.trim()}`;
+    if (Math.round(r.width) !== 48 || Math.round(r.height) !== 48) problemas.push(`${n} mide ${Math.round(r.width)}×${Math.round(r.height)} y no 48×48 (FR-016)`);
+    if (parseFloat(s.borderTopLeftRadius) < 24) problemas.push(`${n} no es redondo (FR-016)`);
+    if (b !== actual && (s.borderTopColor !== INK || s.borderTopWidth !== '1px')) problemas.push(`${n} no tiene la línea fina de tinta (FR-016)`);
+  });
+  if (cs(actual).backgroundColor !== PALE) problemas.push(`la página actual tiene fondo ${cs(actual).backgroundColor} y no --pitch-pale (FR-016a)`);
+  if (cs(actual).color !== DEEP) problemas.push(`la página actual tiene texto ${cs(actual).color} y no --pitch-deep (FR-016a)`);
+  if (!select.classList.contains('filter-select')) problemas.push('el desplegable no tiene la forma de .filter-select (FR-018b)');
+  if (tamSelect.height < 48) problemas.push(`el desplegable mide ${Math.round(tamSelect.height)}px de alto (FR-018b)`);
+  [nav, ...nav.querySelectorAll('*')].forEach(e => {
+    const s = cs(e);
+    if ([s.backgroundColor, s.borderTopColor, s.color].includes(PITCH)) problemas.push(`${e.tagName.toLowerCase()}.${e.className} usa el verde primary (FR-021)`);
+  });
+
+  const canal = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  const luminancia = rgb => { const [r, g, b] = rgb.match(/[\d.]+/g).slice(0, 3).map(Number).map(canal); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const fondo = e => {
+    for (let x = e; x; x = x.parentElement) { const c = cs(x).backgroundColor; if (c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') return c; }
+    return CHALK;
+  };
+  [[texto, 'el texto "Mostrando…"'], [label, 'el rótulo'], [compacto, 'el texto "Página p de P"']].forEach(([e, n]) => {
+    const a = luminancia(cs(e).color), b = luminancia(fondo(e));
+    const c = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    if (c < 4.5) problemas.push(`${n} tiene un contraste de ${c.toFixed(2)}:1 contra su fondo, por debajo de 4,5:1 (NFR-008)`);
+  });
+  return problemas;
+};
+
+/* El paginador en cada ancho (NFR-001 a NFR-004): en la vista angosta, flechas redondas de 48×48 y
+   "Página p de P" en una sola fila; en la ancha, Anterior y Siguiente con su palabra, los números
+   de 48×48, todo en una sola fila. "Una sola fila" es que todas las piezas compartan el centro
+   vertical, con 12px de tolerancia (OBS-02, OBS-03). Recibe la cantidad de páginas. */
+const INVARIANTE_PAGINADOR = ({ paginas }) => {
+  const ancho = document.documentElement.clientWidth;
+  const problemas = [];
+  const visible = e => !!e && e.getClientRects().length > 0;
+  const caja = e => e.getBoundingClientRect();
+  const centro = e => (caja(e).top + caja(e).bottom) / 2;
+  const nav = document.querySelector('#matchPaginador nav.paginador');
+  if (!nav) return [`a ${ancho}px no hay paginador (FR-010)`];
+  const select = nav.querySelector('#partidosPorPagina');
+  if (!visible(select) || caja(select).height < 48) problemas.push(`a ${ancho}px el desplegable no se ve o mide menos de 48px de alto (NFR-004)`);
+  const fila = nav.querySelector('.paginador-fila');
+  if (paginas === 1) {
+    if (visible(fila)) problemas.push(`a ${ancho}px, con una sola página, se ve la fila de paso (FR-019)`);
+    return problemas;
+  }
+  const ant = nav.querySelector('button[aria-label="Página anterior"]'), sig = nav.querySelector('button[aria-label="Página siguiente"]');
+  const compacto = nav.querySelector('.paginador-compacto');
+  const nums = [...nav.querySelectorAll('.paginador-num')].filter(visible);
+  const elipsis = [...nav.querySelectorAll('.paginador-elipsis')].filter(visible);
+  if (ancho < 760) {
+    if (nums.length || elipsis.length) problemas.push(`a ${ancho}px se ven los números de página (FR-017)`);
+    if (!visible(compacto) || !/^Página \d+ de \d+$/.test(compacto.textContent.trim())) problemas.push(`a ${ancho}px no se ve "Página p de P" (FR-017)`);
+    [[ant, 'Anterior'], [sig, 'Siguiente']].forEach(([b, n]) => {
+      const r = caja(b);
+      if (Math.round(r.width) !== 48 || Math.round(r.height) !== 48) problemas.push(`a ${ancho}px la flecha de ${n} mide ${Math.round(r.width)}×${Math.round(r.height)} y no 48×48 (FR-012c, NFR-004)`);
+      if (parseFloat(getComputedStyle(b).borderTopLeftRadius) < 24) problemas.push(`a ${ancho}px la flecha de ${n} no es redonda (FR-012c)`);
+      if (!visible(b.querySelector('svg'))) problemas.push(`a ${ancho}px ${n} no muestra la flecha (FR-012c)`);
+      if (visible(b.querySelector('.paginador-paso-texto'))) problemas.push(`a ${ancho}px ${n} muestra su palabra (FR-012c)`);
+    });
+    if (visible(compacto) && [ant, sig].some(e => Math.abs(centro(e) - centro(compacto)) >= 12)) problemas.push(`a ${ancho}px las flechas y "${compacto.textContent.trim()}" no quedan en una sola fila (NFR-002)`);
+  } else {
+    if (visible(compacto)) problemas.push(`a ${ancho}px se ve "Página p de P" en la vista ancha (FR-017)`);
+    if (!nums.length) problemas.push(`a ${ancho}px no se ven los números de página (FR-015)`);
+    [[ant, 'Anterior'], [sig, 'Siguiente']].forEach(([b, n]) => {
+      if (caja(b).height < 48) problemas.push(`a ${ancho}px ${n} mide menos de 48px de alto (NFR-004)`);
+      if (!visible(b.querySelector('.paginador-paso-texto'))) problemas.push(`a ${ancho}px ${n} no muestra su palabra (FR-012b)`);
+      if (visible(b.querySelector('svg'))) problemas.push(`a ${ancho}px ${n} muestra la flecha (FR-012b)`);
+    });
+    nums.forEach(b => { const r = caja(b); if (Math.round(r.width) !== 48 || Math.round(r.height) !== 48) problemas.push(`a ${ancho}px el botón ${b.textContent.trim()} mide ${Math.round(r.width)}×${Math.round(r.height)} (NFR-004)`); });
+    if ([...nums, ...elipsis, sig].some(e => Math.abs(centro(e) - centro(ant)) >= 12)) problemas.push(`a ${ancho}px Anterior, los números y Siguiente no quedan en una sola fila (NFR-003)`);
+  }
+  return problemas;
+};
+/* Los trece anchos de NFR-001: el piso, los dos lados de cada corte que toca la página y la franja
+   de tablet. */
+const ANCHOS_PAGINADO = [360, 390, 391, 480, 481, 759, 760, 768, 900, 901, 1099, 1100, 1200];
+async function cambiarAncho(page, ancho) {
+  await page.setViewportSize({ width: ancho, height: 900 });
+  await page.waitForTimeout(150);
+}
+async function reentrarComo(page, rol, uid) {
+  await page.evaluate(() => window.auth.logout());
+  await page.waitForTimeout(300);
+  await page.evaluate(([r, u]) => window.__entrarComo(r, u), [rol, uid]);
+  await page.waitForTimeout(900);
+}
+
 const ESCENARIOS = [
   { clave: 'login', rol: 'admin', nombre: 'pantalla de login',
     async preparar(page) { await page.evaluate(() => {
@@ -4740,7 +4975,9 @@ const ESCENARIOS = [
   { clave: 'ocultar-finalizado', rol: 'admin', nombre: 'ocultar puntajes · partido finalizado',
     anchos: [360], spec: ['ocultar/S-03', 'ocultar/S-03a', 'ocultar/S-03b'],
     transformarDatos: agregarDatosDeIntercambio,
-    async preparar(page) { await abrirPartido(page, '2026-08-20'); await mostrarEquiposMobile(page); },
+    /* Con los partidos del intercambio son 13 y el listado muestra 10 por página (paginado-partidos
+       FR-003): el del 20 de agosto, el más viejo, queda en la página 2 (Plan de paginado, R-07). */
+    async preparar(page) { await page.evaluate(() => window.__irAPaginaPartidos(2)); await abrirPartido(page, '2026-08-20'); await mostrarEquiposMobile(page); },
     async comprobar(page) {
       const problemas = [];
       // A 360 px (S-03a): la fila sólo con el marcador y ningún encabezado arriba del campo.
@@ -5154,6 +5391,513 @@ const ESCENARIOS = [
       const ojoAdmin = await nombreDelOjo(page);
       if (ojoAdmin !== 'Ocultar puntajes') problemas.push(`después de que jugador invocara __alternarPuntajes, admin ve el ojo en "${ojoAdmin}" (TD-05)`);
       return [...new Set(problemas)].slice(0, 30);
+    } },
+
+  /* ---- el paginado de partidos (docs/paginado-partidos) ----
+     Los escenarios de comportamiento declaran `anchos: [1200]` y hacen todo en `comprobar`, en la
+     vista ancha; los `paginado-angosto-*` corren en los trece anchos de NFR-001, con su invariante
+     en cada uno, y su `comprobar` cruza los cortes con `setViewportSize` (Plan §7.3.6). */
+  { clave: 'paginado-primera', rol: 'jugador', nombre: 'paginado · primera visita con 48 partidos, una página, ninguno y uno',
+    anchos: [1200],
+    spec: ['paginado/S-01', 'paginado/S-01a', 'paginado/S-01b', 'paginado/S-01c', 'paginado/S-01f', 'paginado/S-01g', 'paginado/NFR-008', 'paginado/TC-021', 'paginado/TC-031'],
+    transformarDatos: conPartidos(48),
+    async preparar(page) { await page.waitForSelector('#matchPaginador nav.paginador', { timeout: 3000 }); },
+    async comprobar(page) {
+      const problemas = [];
+      let r = await leerPaginador(page);
+      problemas.push(...revisarPagina(r, { desde: 1, hasta: 10, total: 48, actual: '1' }, 'S-01'));
+      if (!r.anterior || !r.anterior.deshabilitado) problemas.push(`en la página 1 "Anterior" tendría que verse deshabilitado (FR-012, FR-013, S-01): ${JSON.stringify(r.anterior)}`);
+      if (!r.siguiente || r.siguiente.deshabilitado) problemas.push(`en la página 1 "Siguiente" tendría que verse habilitado (FR-012a, S-01): ${JSON.stringify(r.siguiente)}`);
+      if (r.numeros !== '1 2 3 4 5') problemas.push(`los números son "${r.numeros}" y tendrían que ser "1 2 3 4 5" (FR-015, FR-016b, S-01)`);
+      if (r.cantidad !== '10') problemas.push(`el desplegable muestra ${JSON.stringify(r.cantidad)} y tendría que mostrar 10 (FR-003, FR-018a, S-01)`);
+      const opciones = await page.evaluate(() => [...document.querySelectorAll('#partidosPorPagina option')].map(o => o.value));
+      if (JSON.stringify(opciones) !== '["10","25","50","100"]') problemas.push(`el desplegable ofrece ${JSON.stringify(opciones)} (FR-004)`);
+      problemas.push(...(await page.evaluate(ESTILO_PAGINADOR)).map(p => `${p} (paginado/TC-031)`));
+
+      /* S-01a, S-01b, S-01c, S-01g: otras cantidades de partidos, en otra página. */
+      const conN = async (n, rol = 'jugador') => { const otra = await abrirOtraPagina(page, { rol, datos: datosPaginado(n) }); await aPartidos(otra); return otra; };
+      let otra = await conN(10);
+      r = await leerPaginador(otra);
+      problemas.push(...revisarPagina(r, { desde: 1, hasta: 10, total: 10 }, 'S-01a'));
+      if (r.anterior || r.siguiente || r.numeros || r.compacto) problemas.push('con 10 partidos se ven controles de paso (FR-019, S-01a)');
+      if (r.cantidad !== '10') problemas.push('con 10 partidos no se ve el selector (FR-019, S-01a)');
+      await otra.close();
+      otra = await conN(11);
+      await irAPagina(otra, 2);
+      problemas.push(...revisarPagina(await leerPaginador(otra), { desde: 11, hasta: 11, total: 11, actual: '2' }, 'S-01b'));
+      await otra.close();
+      otra = await conN(0);
+      r = await leerPaginador(otra);
+      if (!r.vacio) problemas.push('sin partidos no se ve el estado vacío (FR-020, S-01c)');
+      if (r.paginadorHtml !== '') problemas.push(`sin partidos el contenedor del paginador tiene ${JSON.stringify((r.paginadorHtml || '').slice(0, 60))} (FR-020, S-01c)`);
+      await otra.close();
+      otra = await conN(1);
+      r = await leerPaginador(otra);
+      problemas.push(...revisarPagina(r, { desde: 1, hasta: 1, total: 1 }, 'S-01g'));
+      if (r.anterior || r.siguiente) problemas.push('con un solo partido se ven controles de paso (FR-019, S-01g)');
+      await otra.close();
+      /* S-01f: la cuenta admin ve el mismo paginador. */
+      otra = await conN(48, 'admin');
+      const a = await leerPaginador(otra);
+      const j = await leerPaginador(page);
+      if (a.texto !== j.texto || a.numeros !== j.numeros || a.cantidad !== j.cantidad || JSON.stringify(a.anterior) !== JSON.stringify(j.anterior)) problemas.push(`la cuenta admin ve otro paginador: ${JSON.stringify([a.texto, a.numeros])} (FR-071, S-01f)`);
+      problemas.push(...(await otra.evaluate(ESTILO_PAGINADOR)).map(p => `admin: ${p} (S-01f)`));
+      await otra.close();
+      return problemas;
+    } },
+
+  { clave: 'paginado-valor-invalido', rol: 'jugador', nombre: 'paginado · una cantidad guardada que no se puede usar vale 10',
+    anchos: [1200],
+    spec: ['paginado/S-01e', 'paginado/TC-040', 'paginado/TC-041'],
+    transformarDatos: conPartidos(48, { partidosPorPagina: MARCADO_PAGINADO }),
+    async preparar(page) { await page.waitForSelector('#matchPaginador nav.paginador', { timeout: 3000 }); },
+    async comprobar(page) {
+      const problemas = [];
+      const revisar = async (pagina, etiqueta) => {
+        const r = await leerPaginador(pagina);
+        const html = await pagina.evaluate(() => document.documentElement.outerHTML);
+        const xss = await pagina.evaluate(() => window.__xss);
+        if (r.cantidad !== '10' || r.tarjetas.length !== 10) problemas.push(`con ${etiqueta} el listado tendría que usar 10 y muestra ${r.tarjetas.length} con el desplegable en ${JSON.stringify(r.cantidad)} (FR-042, paginado/TC-040, S-01e)`);
+        if (r.escrituras.length) problemas.push(`con ${etiqueta} el arranque escribió ${JSON.stringify(r.escrituras)}: no tiene que reescribir la preferencia (FR-042, S-01e)`);
+        if (html.includes('onerror') || xss !== undefined) problemas.push(`con ${etiqueta} el marcado guardado llegó al HTML (paginado/TC-041)`);
+      };
+      await revisar(page, 'una cantidad con marcado');
+      for (const [etiqueta, valor] of [['37', 37], ['"25" (texto)', '25'], ['25.5', 25.5], ['100000', 100000], ['la cantidad ausente', undefined]]) {
+        const otra = await abrirOtraPagina(page, { rol: 'jugador', datos: datosPaginado(48, valor === undefined ? undefined : { partidosPorPagina: valor }) });
+        await aPartidos(otra);
+        await revisar(otra, etiqueta);
+        await otra.close();
+      }
+      return problemas;
+    } },
+
+  { clave: 'paginado-pasar', rol: 'jugador', nombre: 'paginado · pasar de página con Anterior, Siguiente y los números',
+    anchos: [1200],
+    spec: ['paginado/S-02', 'paginado/S-02a', 'paginado/S-02b', 'paginado/S-02e', 'paginado/TC-012'],
+    transformarDatos: conPartidos(48, undefined, {}, { porFecha: 2 }),
+    async preparar(page) { await page.waitForSelector('#matchPaginador nav.paginador', { timeout: 3000 }); },
+    async comprobar(page) {
+      const problemas = [];
+      /* S-02: con la vista al pie, Siguiente. */
+      await alPie(page);
+      await page.click('#matchPaginador button[aria-label="Página siguiente"]');
+      await page.waitForTimeout(150);
+      let r = await leerPaginador(page);
+      problemas.push(...revisarPagina(r, { desde: 11, hasta: 20, total: 48, actual: '2' }, 'S-02'));
+      if (!r.anterior || r.anterior.deshabilitado) problemas.push('en la página 2 "Anterior" tendría que estar habilitado (FR-013, S-02)');
+      problemas.push(...revisarTrasCambio(r, textoPag(11, 20, 48), 'S-02'));
+      /* S-02e: Anterior desde la 2 lleva a la 1 y lo deshabilita. */
+      await page.click('#matchPaginador button[aria-label="Página anterior"]');
+      await page.waitForTimeout(150);
+      r = await leerPaginador(page);
+      problemas.push(...revisarPagina(r, { desde: 1, hasta: 10, total: 48, actual: '1' }, 'S-02e'));
+      if (!r.anterior || !r.anterior.deshabilitado) problemas.push('de vuelta en la página 1 "Anterior" tendría que estar deshabilitado (FR-013, S-02e)');
+      /* S-02a: en la 5 de 5, Siguiente deshabilitado, y ni tocarlo ni pedir la 6 hace nada. */
+      await irAPagina(page, 5);
+      r = await leerPaginador(page);
+      problemas.push(...revisarPagina(r, { desde: 41, hasta: 48, total: 48, actual: '5' }, 'S-02a'));
+      if (!r.siguiente || !r.siguiente.deshabilitado) problemas.push('en la última página "Siguiente" tendría que estar deshabilitado (FR-014, S-02a)');
+      await alPie(page);
+      const quieto = await page.evaluate(() => {
+        const nav = document.querySelector('#matchPaginador nav'); nav.__marca = true;
+        const y = window.scrollY;
+        document.querySelector('#matchPaginador button[aria-label="Página siguiente"]').click();
+        window.__irAPaginaPartidos(6);
+        const sigue = document.querySelector('#matchPaginador nav');
+        return { mismo: !!sigue.__marca, movio: window.scrollY !== y };
+      });
+      if (!quieto.mismo || quieto.movio) problemas.push(`tocar Siguiente deshabilitado o pedir la página 6 repintó (${!quieto.mismo}) o movió la vista (${quieto.movio}) (FR-014, S-02a)`);
+      /* S-02b: tocar el número de la página actual no cambia nada ni mueve la vista. */
+      const actualQuieto = await page.evaluate(async () => {
+        const nav = document.querySelector('#matchPaginador nav'); nav.__marca = true;
+        const y = window.scrollY;
+        const boton = document.querySelector('#matchPaginador button[aria-label="Página 5"]');
+        boton.focus({ preventScroll: true });
+        boton.click();
+        await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+        return { mismo: !!document.querySelector('#matchPaginador nav').__marca, movio: window.scrollY !== y, foco: document.activeElement === boton };
+      });
+      if (!actualQuieto.mismo || actualQuieto.movio || !actualQuieto.foco) problemas.push(`tocar la página actual repintó (${!actualQuieto.mismo}), movió la vista (${actualQuieto.movio}) o movió el foco (${!actualQuieto.foco}) (S-02b)`);
+      /* TC-012: recorrer las cinco páginas, pasar a 25 y volver a 10 no cambia el orden del listado. */
+      const recorrer = async (paginas, n) => {
+        const vistas = [];
+        for (let p = 1; p <= paginas; p++) {
+          await page.evaluate(x => window.__irAPaginaPartidos(x), p);
+          await page.waitForTimeout(60);
+          vistas.push(...(await leerPaginador(page)).tarjetas);
+        }
+        if (JSON.stringify(vistas) !== JSON.stringify(idsPag(1, 48))) problemas.push(`con ${n} por página, recorrer las páginas no da los 48 partidos en orden (paginado/TC-012, NFR-007)`);
+      };
+      await recorrer(5, 10);
+      await elegirCantidad(page, 25);
+      await recorrer(2, 25);
+      await elegirCantidad(page, 10);
+      await recorrer(5, 10);
+      return problemas;
+    } },
+
+  { clave: 'paginado-cantidad', rol: 'jugador', nombre: 'paginado · cambiar la cantidad por página y guardarla',
+    anchos: [1200],
+    spec: ['paginado/S-03', 'paginado/S-03a', 'paginado/S-03b', 'paginado/S-03c', 'paginado/NFR-005'],
+    transformarDatos: conPartidos(48, undefined, { 'preferenciasOrden/u-test': ORDEN_GOLES }),
+    async preparar(page) { await page.waitForSelector('#matchPaginador nav.paginador', { timeout: 3000 }); },
+    async comprobar(page) {
+      const problemas = [];
+      /* NFR-005: diez cambios de página no leen ni escriben nada, ni en Firestore ni en el navegador. */
+      const huella = () => page.evaluate(() => ({ escrituras: window.__escrituras.length, lecturas: JSON.stringify(window.__lecturas), local: localStorage.length, sesion: sessionStorage.length }));
+      const antes = await huella();
+      const pasos = ['siguiente', 'siguiente', 'siguiente', 'siguiente', 'anterior', 'anterior', 'anterior', 'anterior'];
+      for (const p of pasos) { await page.click(`#matchPaginador button[aria-label="Página ${p}"]`); await page.waitForTimeout(60); }
+      await irAPagina(page, 3);
+      await irAPagina(page, 1);
+      const despues = await huella();
+      if (JSON.stringify(despues) !== JSON.stringify(antes)) problemas.push(`diez cambios de página dejaron ${JSON.stringify(despues)} y antes era ${JSON.stringify(antes)}: no tienen que leer ni escribir nada (NFR-005, TC-003)`);
+      /* S-03: desde la página 3, elegir 25. */
+      await irAPagina(page, 3);
+      await page.evaluate(() => {
+        window.__escrituras_base = window.__escrituras.length;
+        window.__anuncios = [];
+        const region = document.getElementById('matchPaginadorAnuncio');
+        new MutationObserver(() => window.__anuncios.push(region.textContent))
+          .observe(region, { childList: true, characterData: true, subtree: true });
+      });
+      await elegirCantidad(page, 25);
+      let r = await leerPaginador(page);
+      problemas.push(...revisarPagina(r, { desde: 1, hasta: 25, total: 48, actual: '1' }, 'S-03'));
+      problemas.push(...revisarTrasCambio(r, textoPag(1, 25, 48), 'S-03'));
+      if (JSON.stringify(r.escrituras) !== '["preferenciasOrden/u-test"]') problemas.push(`elegir la cantidad escribió ${JSON.stringify(r.escrituras)}: tendría que ser exactamente una escritura en la preferencia de la cuenta (FR-040, NFR-005, S-03)`);
+      const guardado = await page.evaluate(() => ({ campos: (window.__ultimosCampos || {})['preferenciasOrden/u-test'], value: (window.__ultimosDocs || {})['preferenciasOrden/u-test'] }));
+      if (!guardado.campos || guardado.campos.partidosPorPagina !== 25) problemas.push(`la preferencia guardó ${JSON.stringify(guardado.campos)} y tendría que guardar la cantidad 25 (FR-040, S-03)`);
+      if (guardado.value !== ORDEN_GOLES) problemas.push(`guardar la cantidad cambió el orden de Jugadores guardado a ${JSON.stringify(guardado.value)} (FR-043, S-03)`);
+      /* S-03a: 50 y después 100 con 48 partidos: una sola página, y el anuncio se repite aunque su texto no cambie. */
+      await elegirCantidad(page, 50);
+      await elegirCantidad(page, 100);
+      r = await leerPaginador(page);
+      problemas.push(...revisarPagina(r, { desde: 1, hasta: 48, total: 48 }, 'S-03a'));
+      if (r.anterior || r.siguiente || r.numeros) problemas.push('con 100 por página y 48 partidos se ven controles de paso (FR-019, S-03a)');
+      /* Una región aria-live no repite un texto que no cambió: para que se anuncie otra vez, la
+         región tiene que quedar vacía antes de recibirlo (TD-08). */
+      const anuncios = await page.evaluate(() => window.__anuncios);
+      const t48 = textoPag(1, 48, 48);
+      if (JSON.stringify(anuncios.slice(-4)) !== JSON.stringify(['', t48, '', t48])) problemas.push(`pasar de 50 a 100 no volvió a anunciar el texto: la región pasó por ${JSON.stringify(anuncios)} y tendría que terminar vaciándose y diciendo ${JSON.stringify(t48)} dos veces (FR-035, S-03a)`);
+      if (r.escrituras.length !== 3) problemas.push(`tres cambios de cantidad hicieron ${r.escrituras.length} escrituras (NFR-005)`);
+      /* S-03b: guardar falla: sin aviso, sigue en 25 hasta recargar, el error en la consola. */
+      const falla = await abrirOtraPagina(page, { rol: 'jugador', datos: datosPaginado(48), doble: { escrituraFalla: true } });
+      await aPartidos(falla);
+      const consola = [], errores = [];
+      falla.on('console', m => { if (m.type() === 'error') consola.push(m.text()); });
+      falla.on('pageerror', e => errores.push(e.message));
+      await elegirCantidad(falla, 25);
+      await irAPagina(falla, 2);
+      r = await leerPaginador(falla);
+      problemas.push(...revisarPagina(r, { desde: 26, hasta: 48, total: 48, actual: '2' }, 'S-03b (FR-045b)'));
+      if (await textoDelAviso(falla) !== null) problemas.push(`guardar la cantidad falló y apareció el aviso ${JSON.stringify(await textoDelAviso(falla))} (FR-045, S-03b)`);
+      if (!consola.some(t => t.includes('No se pudo guardar la cantidad por página'))) problemas.push(`el error de guardado no quedó en la consola: ${JSON.stringify(consola)} (FR-045c, S-03b)`);
+      if (errores.length) problemas.push(`el guardado fallido dejó una excepción sin capturar: ${errores[0]} (S-03b)`);
+      await falla.close();
+      /* S-03c: una cuenta que nunca guardó nada elige 50: el orden de Jugadores sigue en Manual. */
+      const nueva = await abrirOtraPagina(page, { rol: 'jugador', datos: datosPaginado(48), doble: { uid: 'u-nueva' } });
+      await aPartidos(nueva);
+      await elegirCantidad(nueva, 50);
+      const escrito = await nueva.evaluate(() => ({ campos: (window.__ultimosCampos || {})['preferenciasOrden/u-nueva'], value: (window.__ultimosDocs || {})['preferenciasOrden/u-nueva'] }));
+      await nueva.close();
+      if (JSON.stringify(escrito.campos) !== '{"partidosPorPagina":50}' || escrito.value !== undefined) problemas.push(`la primera escritura dejó ${JSON.stringify(escrito)} y tendría que dejar sólo la cantidad (S-03c)`);
+      const recargada = await abrirOtraPagina(page, { rol: 'jugador', datos: datosPaginado(48, undefined, { 'campos:preferenciasOrden/u-nueva': escrito.campos }), doble: { uid: 'u-nueva' } });
+      const listado = await recargada.evaluate(LEER_LISTADO_ORDEN);
+      if (listado.conIndicador.length) problemas.push(`después de guardar sólo la cantidad, Jugadores tendría que estar en Manual y tiene el indicador en ${listado.conIndicador.join(', ')} (S-03c)`);
+      if (JSON.stringify(nombresDe(listado)) !== JSON.stringify(nombresEnOrdenBase())) problemas.push('después de guardar sólo la cantidad, Jugadores no está en el orden base (S-03c)');
+      await aPartidos(recargada);
+      if ((await leerPaginador(recargada)).cantidad !== '50') problemas.push('al recargar, la cuenta nueva no ve 50 por página (S-03c)');
+      await recargada.close();
+      return problemas;
+    } },
+
+  { clave: 'paginado-recordar', rol: 'jugador', nombre: 'paginado · la cantidad se recuerda al recargar y en otro dispositivo',
+    anchos: [1200],
+    spec: ['paginado/S-04', 'paginado/S-04b', 'paginado/S-04c', 'paginado/NFR-006', 'paginado/TC-010'],
+    transformarDatos: conPartidos(120, { partidosPorPagina: 50 }, { 'preferenciasOrden/u-test': ORDEN_GOLES }),
+    async preparar(page) { await page.waitForSelector('#matchPaginador nav.paginador', { timeout: 3000 }); },
+    async comprobar(page) {
+      const problemas = [];
+      let r = await leerPaginador(page);
+      problemas.push(...revisarPagina(r, { desde: 1, hasta: 50, total: 120, actual: '1' }, 'S-04'));
+      if (r.cantidad !== '50') problemas.push(`con 50 guardado el desplegable muestra ${JSON.stringify(r.cantidad)} (FR-041, S-04)`);
+      const lecturas = await page.evaluate(() => window.__lecturas.preferenciasOrden);
+      if (lecturas !== 1) problemas.push(`el arranque leyó la colección de preferencias ${lecturas} veces y tiene que leerla 1 (NFR-006, paginado/TC-010)`);
+      await irAPestania(page, 'Jugadores');
+      if (JSON.stringify((await page.evaluate(LEER_LISTADO_ORDEN)).conIndicador) !== '["goles"]') problemas.push('con la cantidad guardada, el orden de Jugadores no arrancó en Goles (FR-043, S-04)');
+      await aPartidos(page);
+      /* S-04b: un documento anterior a la feature, sólo con el orden. */
+      let otra = await abrirOtraPagina(page, { rol: 'jugador', datos: datosPaginado(48, undefined, { 'preferenciasOrden/u-test': ORDEN_GOLES }) });
+      if (JSON.stringify((await otra.evaluate(LEER_LISTADO_ORDEN)).conIndicador) !== '["goles"]') problemas.push('con un documento viejo, el orden de Jugadores no se conservó (S-04b)');
+      await aPartidos(otra);
+      r = await leerPaginador(otra);
+      if (r.cantidad !== '10' || r.tarjetas.length !== 10) problemas.push(`con un documento viejo tendría que usar 10 y muestra ${r.tarjetas.length} con el desplegable en ${JSON.stringify(r.cantidad)} (FR-003, S-04b)`);
+      await otra.close();
+      /* S-04c: elegir 25 acá, y abrir desde otro dispositivo con lo que quedó guardado. */
+      await elegirCantidad(page, 25);
+      const campos = await page.evaluate(() => (window.__ultimosCampos || {})['preferenciasOrden/u-test']);
+      otra = await abrirOtraPagina(page, { rol: 'jugador', datos: datosPaginado(120, campos, { 'preferenciasOrden/u-test': ORDEN_GOLES }) });
+      await aPartidos(otra);
+      r = await leerPaginador(otra);
+      problemas.push(...revisarPagina(r, { desde: 1, hasta: 25, total: 120, actual: '1' }, 'S-04c'));
+      if (r.cantidad !== '25') problemas.push(`desde otro dispositivo el desplegable muestra ${JSON.stringify(r.cantidad)} y no 25 (S-04c)`);
+      await otra.close();
+      return problemas;
+    } },
+
+  { clave: 'paginado-recordar-falla', rol: 'jugador', nombre: 'paginado · la lectura de la preferencia falla al arrancar',
+    anchos: [1200],
+    spec: ['paginado/S-04a'],
+    doble: { fallarLecturasDe: 'preferenciasOrden' },
+    transformarDatos: conPartidos(48, { partidosPorPagina: 50 }, { 'preferenciasOrden/u-test': ORDEN_GOLES }),
+    async preparar(page) { await page.waitForSelector('#matchPaginador nav.paginador', { timeout: 3000 }); },
+    async comprobar(page) {
+      const problemas = [];
+      const r = await leerPaginador(page);
+      problemas.push(...revisarPagina(r, { desde: 1, hasta: 10, total: 48, actual: '1' }, 'S-04a'));
+      if (r.cantidad !== '10') problemas.push(`con la lectura fallando el desplegable muestra ${JSON.stringify(r.cantidad)} y no 10 (FR-046, S-04a)`);
+      await irAPestania(page, 'Jugadores');
+      const listado = await page.evaluate(LEER_LISTADO_ORDEN);
+      if (listado.conIndicador.length) problemas.push(`con la lectura fallando, Jugadores tendría que caer a Manual y tiene el indicador en ${listado.conIndicador.join(', ')} (S-04a)`);
+      return problemas;
+    } },
+
+  { clave: 'paginado-volver', rol: 'admin', nombre: 'paginado · volver de un partido, crear, cambiar la fecha, borrar y recargar',
+    anchos: [1200],
+    spec: ['paginado/S-05', 'paginado/S-05a', 'paginado/S-05b', 'paginado/S-05c', 'paginado/S-05d'],
+    transformarDatos: conPartidos(48),
+    async preparar(page) { await page.waitForSelector('#matchPaginador nav.paginador', { timeout: 3000 }); await irAPagina(page, 3); },
+    async comprobar(page) {
+      const problemas = [];
+      const abrirPrimera = async () => {
+        await page.click('#matchList .match-card .match-card-top');
+        await page.waitForFunction(() => document.getElementById('matchDetailView').style.display !== 'none', null, { timeout: 5000 });
+        await page.waitForTimeout(200);
+      };
+      const volver = async () => { await page.click('#btnVolverPartidos'); await page.waitForTimeout(300); };
+      /* S-05: abrir un partido de la página 3 y volver. */
+      await abrirPrimera();
+      await volver();
+      problemas.push(...revisarPagina(await leerPaginador(page), { desde: 21, hasta: 30, total: 48, actual: '3' }, 'S-05'));
+      /* S-05a: la fecha nueva lo lleva a la página 1; al volver se sigue viendo la 3. */
+      await abrirPrimera();
+      await editarFecha(page, '2026-12-03');
+      await volver();
+      let r = await leerPaginador(page);
+      if (r.actual !== '3') problemas.push(`después de cambiar la fecha, al volver se ve la página ${r.actual} y no la 3 (FR-052, S-05a)`);
+      if (r.tarjetas.includes('m-pag-021')) problemas.push('el partido con la fecha nueva sigue en la página 3 (S-05a)');
+      if (r.texto !== textoPag(21, 30, 48)) problemas.push(`después de cambiar la fecha el texto dice ${JSON.stringify(r.texto)} (S-05a)`);
+      /* S-05b: crear un partido desde la página 3 abre su detalle, y al volver se ve la 3. */
+      await page.click('#btnNuevoPartido');
+      await page.waitForSelector('#newMatchModal.open');
+      await page.fill('#mFecha', '2026-12-10');
+      await page.click('#btnMatchSave');
+      await page.waitForFunction(() => document.getElementById('matchDetailView').style.display !== 'none', null, { timeout: 5000 });
+      await page.waitForTimeout(200);
+      await volver();
+      r = await leerPaginador(page);
+      if (r.actual !== '3' || r.texto !== textoPag(21, 30, 49)) problemas.push(`después de crear un partido, al volver se ve la página ${r.actual} con ${JSON.stringify(r.texto)} (FR-052, S-05b)`);
+      /* S-05d: recargar estando en la 3 vuelve a la 1. */
+      await page.reload({ waitUntil: 'networkidle' });
+      await page.waitForSelector('#matchPaginador nav.paginador', { timeout: 5000 });
+      await page.waitForTimeout(300);
+      problemas.push(...revisarPagina(await leerPaginador(page), { desde: 1, hasta: 10, total: 48, actual: '1' }, 'S-05d (FR-050)'));
+      /* S-05c: con 41, borrar el único partido de la página 5 lleva a la 4. */
+      const otra = await abrirOtraPagina(page, { rol: 'admin', datos: datosPaginado(41) });
+      await aPartidos(otra);
+      await irAPagina(otra, 5);
+      r = await leerPaginador(otra);
+      if (JSON.stringify(r.tarjetas) !== '["m-pag-041"]') problemas.push(`con 41 partidos la página 5 muestra ${JSON.stringify(r.tarjetas)} (S-05c)`);
+      await otra.click('#matchList .match-card button[title="Eliminar partido"]');
+      await otra.waitForSelector('#confirmModal.open');
+      await otra.click('#btnConfirmOk');
+      await otra.waitForTimeout(300);
+      problemas.push(...revisarPagina(await leerPaginador(otra), { desde: 31, hasta: 40, total: 40, actual: '4' }, 'S-05c (FR-053)'));
+      await otra.close();
+      return problemas;
+    } },
+
+  { clave: 'paginado-cuenta', rol: 'admin', nombre: 'paginado · otra cuenta en la misma pestaña no hereda la página ni la cantidad',
+    anchos: [1200],
+    spec: ['paginado/S-06', 'paginado/S-06a', 'paginado/S-06b'],
+    transformarDatos: conPartidos(48, { partidosPorPagina: 25 }, { 'campos:preferenciasOrden/u-b': { partidosPorPagina: 50 } }),
+    async preparar(page) { await page.waitForSelector('#matchPaginador nav.paginador', { timeout: 3000 }); await irAPagina(page, 2); },
+    async comprobar(page) {
+      const problemas = [];
+      const comoA = async () => {
+        await reentrarComo(page, 'admin', 'u-test');
+        await irAPagina(page, 2);
+        const r = await leerPaginador(page);
+        if (r.cantidad !== '25' || r.actual !== '2') problemas.push(`la cuenta A tendría que estar en la página 2 con 25 y está en ${r.actual} con ${r.cantidad}`);
+      };
+      let r = await leerPaginador(page);
+      if (r.cantidad !== '25' || r.actual !== '2') problemas.push(`la cuenta A arranca en la página ${r.actual} con ${r.cantidad} y tendría que estar en la 2 con 25 (S-06)`);
+      /* S-06: entra B, que guardó 50. */
+      await reentrarComo(page, 'jugador', 'u-b');
+      r = await leerPaginador(page);
+      problemas.push(...revisarPagina(r, { desde: 1, hasta: 48, total: 48 }, 'S-06 (FR-054, FR-055a)'));
+      if (r.cantidad !== '50') problemas.push(`la cuenta B ve ${JSON.stringify(r.cantidad)} por página y guardó 50 (FR-055a, S-06)`);
+      /* S-06a: entra C, sin cantidad guardada. */
+      await comoA();
+      await reentrarComo(page, 'jugador', 'u-c');
+      r = await leerPaginador(page);
+      problemas.push(...revisarPagina(r, { desde: 1, hasta: 10, total: 48, actual: '1' }, 'S-06a (FR-054, FR-055)'));
+      if (r.cantidad !== '10') problemas.push(`la cuenta sin cantidad guardada ve ${JSON.stringify(r.cantidad)} y no 10 (FR-055, S-06a)`);
+      /* S-06b: entra B, pero la lectura de su preferencia falla. */
+      await comoA();
+      await page.evaluate(() => window.auth.logout());
+      await page.waitForTimeout(300);
+      await page.evaluate(() => { window.__fallarLecturasDe = 'preferenciasOrden'; window.__entrarComo('jugador', 'u-b'); });
+      await page.waitForTimeout(900);
+      r = await leerPaginador(page);
+      await page.evaluate(() => { window.__fallarLecturasDe = null; });
+      problemas.push(...revisarPagina(r, { desde: 1, hasta: 10, total: 48, actual: '1' }, 'S-06b (FR-055a)'));
+      if (r.cantidad !== '10') problemas.push(`con la lectura de B fallando se ve ${JSON.stringify(r.cantidad)} y no 10 (FR-046, S-06b)`);
+      return problemas;
+    } },
+
+  { clave: 'paginado-angosto-1', rol: 'jugador', nombre: 'paginado · una sola página, en los trece anchos',
+    anchos: ANCHOS_PAGINADO,
+    spec: ['paginado/S-07d', 'paginado/NFR-001', 'paginado/NFR-004'],
+    transformarDatos: conPartidos(5),
+    invariantes: [[INVARIANTE_PAGINADOR, { paginas: 1 }]],
+    async preparar(page) { await page.waitForSelector('#matchPaginador nav.paginador', { timeout: 3000 }); },
+    async comprobar(page) {
+      const r = await leerPaginador(page);
+      return revisarPagina(r, { desde: 1, hasta: 5, total: 5 }, 'S-07d');
+    } },
+
+  { clave: 'paginado-angosto-5', rol: 'jugador', nombre: 'paginado · cinco páginas, en los trece anchos y cruzando el corte',
+    anchos: ANCHOS_PAGINADO,
+    spec: ['paginado/S-07', 'paginado/S-07a', 'paginado/S-07d', 'paginado/S-07e', 'paginado/NFR-001', 'paginado/NFR-002', 'paginado/NFR-004'],
+    transformarDatos: conPartidos(48),
+    invariantes: [[INVARIANTE_PAGINADOR, { paginas: 5 }]],
+    async preparar(page) { await page.waitForSelector('#matchPaginador nav.paginador', { timeout: 3000 }); await page.evaluate(() => window.__irAPaginaPartidos(2)); await page.waitForTimeout(150); },
+    async comprobar(page) {
+      const problemas = [];
+      let r = await leerPaginador(page);
+      if (r.compacto !== 'Página 2 de 5' || r.numeros) problemas.push(`a 360px la fila tendría que decir "Página 2 de 5" sin números y dice ${JSON.stringify(r.compacto)} / "${r.numeros}" (FR-017, S-07)`);
+      problemas.push(...revisarPagina(r, { desde: 11, hasta: 20, total: 48 }, 'S-07'));
+      /* S-07a: a 759, la vista angosta; a 760, la ancha. */
+      await cambiarAncho(page, 759);
+      r = await leerPaginador(page);
+      if (r.compacto !== 'Página 2 de 5' || r.numeros) problemas.push(`a 759px tendría que verse "Página 2 de 5" sin números y se ve ${JSON.stringify(r.compacto)} / "${r.numeros}" (FR-017, FR-012c, S-07a)`);
+      await cambiarAncho(page, 760);
+      r = await leerPaginador(page);
+      if (r.compacto !== null || r.numeros !== '1 2 3 4 5' || r.actual !== '2') problemas.push(`a 760px tendrían que verse los números con el 2 actual y se ve ${JSON.stringify(r.compacto)} / "${r.numeros}" / ${r.actual} (FR-015, FR-012b, S-07a)`);
+      problemas.push(...(await page.evaluate(INVARIANTE_PAGINADOR, { paginas: 5 })).map(p => `${p} (S-07a)`));
+      /* S-07e: en la página 3 a 390, girar el teléfono a 844 y volver. */
+      await cambiarAncho(page, 390);
+      await page.click('#matchPaginador button[aria-label="Página siguiente"]');
+      await page.waitForTimeout(150);
+      r = await leerPaginador(page);
+      if (r.compacto !== 'Página 3 de 5') problemas.push(`a 390px, en la página 3, la fila dice ${JSON.stringify(r.compacto)} (S-07e)`);
+      await cambiarAncho(page, 844);
+      r = await leerPaginador(page);
+      if (r.actual !== '3' || r.numeros !== '1 2 3 4 5' || r.compacto !== null) problemas.push(`al girar a 844px tendría que verse la página 3 con números y se ve ${r.actual} / "${r.numeros}" / ${JSON.stringify(r.compacto)} (S-07e)`);
+      problemas.push(...revisarPagina(r, { desde: 21, hasta: 30, total: 48, actual: '3' }, 'S-07e'));
+      await cambiarAncho(page, 390);
+      r = await leerPaginador(page);
+      if (r.compacto !== 'Página 3 de 5' || r.numeros) problemas.push(`al volver a 390px tendría que verse "Página 3 de 5" y se ve ${JSON.stringify(r.compacto)} / "${r.numeros}" (S-07e)`);
+      return problemas;
+    } },
+
+  { clave: 'paginado-angosto-50', rol: 'jugador', nombre: 'paginado · cincuenta páginas, el texto más largo y la fila más ancha',
+    anchos: ANCHOS_PAGINADO,
+    spec: ['paginado/S-07b', 'paginado/S-07c', 'paginado/S-07d', 'paginado/NFR-001', 'paginado/NFR-002', 'paginado/NFR-003', 'paginado/NFR-004'],
+    transformarDatos: conPartidos(500),
+    invariantes: [[INVARIANTE_PAGINADOR, { paginas: 50 }]],
+    /* En la vista angosta, la página 50 ("Página 50 de 50", el texto más largo, NFR-002); en la ancha,
+       la 4 (seis números y un "…", la fila más ancha, NFR-003). */
+    async preparar(page) {
+      await page.waitForSelector('#matchPaginador nav.paginador', { timeout: 3000 });
+      await page.evaluate(() => window.__irAPaginaPartidos(document.documentElement.clientWidth < 760 ? 50 : 4));
+      await page.waitForTimeout(150);
+    },
+    async comprobar(page) {
+      const problemas = [];
+      for (const ancho of [360, 759]) {
+        await cambiarAncho(page, ancho);
+        const r = await leerPaginador(page);
+        if (r.compacto !== 'Página 50 de 50') problemas.push(`a ${ancho}px, en la última de 500 partidos, la fila dice ${JSON.stringify(r.compacto)} (S-07b)`);
+        problemas.push(...(await page.evaluate(INVARIANTE_PAGINADOR, { paginas: 50 })).map(p => `${p} (S-07b)`));
+      }
+      await page.evaluate(() => window.__irAPaginaPartidos(4));
+      for (const ancho of [760, 1200]) {
+        await cambiarAncho(page, ancho);
+        const r = await leerPaginador(page);
+        if (r.numeros !== '1 2 3 4 5 … 50') problemas.push(`a ${ancho}px, en la página 4 de 50, los números son "${r.numeros}" (FR-015, S-07c)`);
+        problemas.push(...(await page.evaluate(INVARIANTE_PAGINADOR, { paginas: 50 })).map(p => `${p} (S-07c)`));
+      }
+      return problemas;
+    } },
+
+  { clave: 'paginado-lector', rol: 'jugador', nombre: 'paginado · nombres accesibles, página actual y tamaño de los controles',
+    anchos: [1200],
+    spec: ['paginado/S-08', 'paginado/S-08a', 'paginado/NFR-004'],
+    transformarDatos: conPartidos(48),
+    async preparar(page) { await page.waitForSelector('#matchPaginador nav.paginador', { timeout: 3000 }); },
+    async comprobar(page) {
+      const problemas = [];
+      const cuenta = async (rol, nombre, extra = {}) => page.getByRole(rol, { name: nombre, exact: true, ...extra }).count();
+      if (await cuenta('navigation', 'Paginación') !== 1) problemas.push('no hay una región de navegación llamada "Paginación" (FR-065, S-08)');
+      for (let n = 1; n <= 5; n++) if (await cuenta('button', `Página ${n}`) !== 1) problemas.push(`no hay un botón llamado "Página ${n}" (FR-060, S-08)`);
+      if (await cuenta('button', 'Página anterior') !== 1 || await cuenta('button', 'Página siguiente') !== 1) problemas.push('Anterior y Siguiente no se llaman "Página anterior" y "Página siguiente" (FR-062, S-08)');
+      if (await cuenta('combobox', 'Resultados por página') !== 1) problemas.push('el desplegable no se llama "Resultados por página" (FR-063, S-08)');
+      const a = await page.evaluate(() => {
+        const nav = document.querySelector('#matchPaginador nav');
+        const medida = e => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; };
+        return {
+          actuales: [...nav.querySelectorAll('[aria-current]')].map(b => [b.getAttribute('aria-label'), b.getAttribute('aria-current')]),
+          numeros: [...nav.querySelectorAll('.paginador-num')].map(medida),
+          pasos: [...nav.querySelectorAll('.paginador-paso')].map(medida),
+          select: medida(document.getElementById('partidosPorPagina')),
+        };
+      });
+      if (JSON.stringify(a.actuales) !== '[["Página 1","page"]]') problemas.push(`lo marcado como página actual es ${JSON.stringify(a.actuales)} (FR-061, S-08)`);
+      if (a.numeros.some(([w, h]) => w !== 48 || h !== 48)) problemas.push(`hay números que no miden 48×48: ${JSON.stringify(a.numeros)} (NFR-004, S-08)`);
+      if (a.pasos.some(([, h]) => h < 48) || a.select[1] < 48) problemas.push(`Anterior, Siguiente o el desplegable miden menos de 48px de alto: ${JSON.stringify([a.pasos, a.select])} (NFR-004, S-08)`);
+      /* FR-064: el "…" no se expone. Con 48 partidos no hay "…", así que se mira con 100. */
+      const otra = await abrirOtraPagina(page, { rol: 'jugador', datos: datosPaginado(100) });
+      await aPartidos(otra);
+      const elipsis = await otra.evaluate(() => [...document.querySelectorAll('#matchPaginador .paginador-elipsis')].map(e => e.getAttribute('aria-hidden')));
+      const arbol = await otra.locator('#matchPaginador nav').ariaSnapshot();
+      await otra.close();
+      if (!elipsis.length || elipsis.some(v => v !== 'true')) problemas.push(`con 10 páginas los "…" son ${JSON.stringify(elipsis)} y tendrían que estar ocultos al lector (FR-064, S-08)`);
+      if (arbol.includes('…')) problemas.push('el árbol de accesibilidad del paginador expone el "…" (FR-064, S-08)');
+      /* S-08a: en la vista angosta, las flechas. */
+      await cambiarAncho(page, 360);
+      if (await cuenta('button', 'Página anterior') !== 1 || await cuenta('button', 'Página siguiente') !== 1) problemas.push('en la vista angosta las flechas no se llaman "Página anterior" y "Página siguiente" (FR-062, S-08a)');
+      const flechas = await page.evaluate(() => [...document.querySelectorAll('#matchPaginador .paginador-paso')].map(e => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }));
+      if (flechas.length !== 2 || flechas.some(([w, h]) => w !== 48 || h !== 48)) problemas.push(`en la vista angosta las flechas miden ${JSON.stringify(flechas)} y no 48×48 (NFR-004, S-08a)`);
+      return problemas;
+    } },
+
+  { clave: 'paginado-jugadores', rol: 'jugador', nombre: 'paginado · el orden de Jugadores y la cantidad conviven; Jugadores sin paginador',
+    anchos: [1200],
+    spec: ['paginado/S-10'],
+    transformarDatos: conPartidos(48, { partidosPorPagina: 25 }),
+    async preparar(page) { await irAPestania(page, 'Jugadores'); await exigirTituloOrden(page, 'goles'); },
+    async comprobar(page) {
+      const problemas = [];
+      await page.click(TITULO_ORDEN('goles'));
+      await page.waitForTimeout(300);
+      const sinPaginador = pagina => pagina.evaluate(() => {
+        const panel = document.getElementById('panelJugadores');
+        return !panel.querySelector('.paginador') && !panel.textContent.includes('Resultados por página');
+      });
+      if (!await sinPaginador(page)) problemas.push('el listado de Jugadores tiene paginador (FR-070, S-10)');
+      const guardado = await page.evaluate(() => ({ value: window.__ultimosDocs['preferenciasOrden/u-test'], campos: window.__ultimosCampos['preferenciasOrden/u-test'] }));
+      if (!guardado.campos || guardado.campos.partidosPorPagina !== 25) problemas.push(`ordenar Jugadores dejó la cantidad en ${JSON.stringify(guardado.campos)} (FR-044, S-10)`);
+      const otra = await abrirOtraPagina(page, { rol: 'jugador', datos: datosPaginado(48, guardado.campos, { 'preferenciasOrden/u-test': guardado.value }) });
+      if (JSON.stringify((await otra.evaluate(LEER_LISTADO_ORDEN)).conIndicador) !== '["goles"]') problemas.push('al recargar, Jugadores no sigue ordenado por Goles (S-10)');
+      if (!await sinPaginador(otra)) problemas.push('al recargar, el listado de Jugadores tiene paginador (FR-070, S-10)');
+      await aPartidos(otra);
+      const r = await leerPaginador(otra);
+      if (r.cantidad !== '25' || r.tarjetas.length !== 25) problemas.push(`al recargar, Partidos muestra ${r.tarjetas.length} con el desplegable en ${JSON.stringify(r.cantidad)} y no 25 (S-10)`);
+      await otra.close();
+      return problemas;
     } },
 ];
 
