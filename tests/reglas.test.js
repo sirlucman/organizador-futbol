@@ -671,6 +671,91 @@ if (HAY_CUENTAS) {
     const fila = EQUIVALENCIA.find(f => f.doc === 'data/playersSortMode');
     eq(fila && [fila.admin, fila.jugador], ['', ''], 'EQUIVALENCIA deja data/playersSortMode sin permisos para los dos roles');
   });
+
+  /* ---- paginado-partidos: la cantidad por página, campo propio de la misma preferencia (Spec S-09) ----
+     Se escribe como la guarda la aplicación: sólo el campo `partidosPorPagina`, sin tocar `value`
+     (Implementation Plan TD-02). Por REST eso es un PATCH con `updateMask.fieldPaths=partidosPorPagina`,
+     que es también lo que hace `set(…, { merge: true })` del SDK. Cada caso que escribe en una
+     preferencia PROPIA la deja como estaba al terminar, con `conCantidadRestaurada`. */
+  const leerDocPreferencia = async (idToken, doc) => {
+    const r = await fetch(RUTA(doc), { headers: { Authorization: 'Bearer ' + idToken } });
+    const cuerpo = await r.json().catch(() => ({}));
+    if (r.ok) {
+      const f = cuerpo.fields || {};
+      return { existe: true, value: f.value ? f.value.stringValue : null, cantidad: f.partidosPorPagina ? Number(f.partidosPorPagina.integerValue) : null };
+    }
+    const estado = (cuerpo.error && cuerpo.error.status) || String(r.status);
+    if (estado === 'NOT_FOUND') return { existe: false, value: null, cantidad: null };
+    throw new Error(`no se pudo leer ${doc}: ${estado}`);
+  };
+  /* `n === null` borra el campo: mismo updateMask y sin `fields`, como `puedeEscribir`. */
+  const escribirCantidad = async (idToken, doc, n) => {
+    const r = await fetch(RUTA(doc) + '?updateMask.fieldPaths=partidosPorPagina', {
+      method: 'PATCH',
+      headers: { Authorization: 'Bearer ' + idToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: n === null ? {} : { partidosPorPagina: { integerValue: String(n) } } }),
+    });
+    if (r.ok) return 'W';
+    const cuerpo = await r.json().catch(() => ({}));
+    const estado = (cuerpo.error && cuerpo.error.status) || String(r.status);
+    if (estado === 'PERMISSION_DENIED') return '—';
+    throw new Error(`respuesta inesperada escribiendo la cantidad en ${doc}: ${estado}`);
+  };
+  const conCantidadRestaurada = async (cuenta, fn) => {
+    const doc = PREFERENCIA(cuenta.uid);
+    const previa = await leerDocPreferencia(cuenta.idToken, doc);
+    try { return await fn(); }
+    finally {
+      if (!previa.existe) await borrarDoc(cuenta.idToken, doc).catch(() => {});
+      else await escribirCantidad(cuenta.idToken, doc, previa.cantidad);
+    }
+  };
+
+  prueba('"paginado/S-09" una cuenta jugador que escribe una cantidad en la preferencia del admin es rechazada y la del admin no cambia', async () => {
+    const s = await abrir();
+    const antes = await leerDocPreferencia(s.admin.idToken, PREFERENCIA(s.admin.uid));
+    eq(await escribirCantidad(s.jugador.idToken, PREFERENCIA(s.admin.uid), 25), '—', 'la escritura de la cantidad sobre la preferencia ajena se rechaza (TC-002, CWE-639)');
+    eq(await leerDocPreferencia(s.admin.idToken, PREFERENCIA(s.admin.uid)), antes, 'y la preferencia del admin sigue igual');
+  });
+
+  prueba('"paginado/S-09a" cada cuenta escribe y lee su propia cantidad, sin tocar su orden', async () => {
+    const s = await abrir();
+    for (const rolNombre of ['admin', 'jugador']) {
+      const cuenta = s[rolNombre];
+      const doc = PREFERENCIA(cuenta.uid);
+      await conCantidadRestaurada(cuenta, async () => {
+        const antes = await leerDocPreferencia(cuenta.idToken, doc);
+        eq(await escribirCantidad(cuenta.idToken, doc, 50), 'W', `${rolNombre} escribe su cantidad (A-02: la regla admite la escritura de un solo campo)`);
+        const despues = await leerDocPreferencia(cuenta.idToken, doc);
+        eq(despues.cantidad, 50, `${rolNombre} lee su cantidad`);
+        eq(despues.value, antes.value, `escribir la cantidad no cambió el orden de ${rolNombre} (FR-043)`);
+      });
+    }
+  });
+
+  prueba('"paginado/S-09b" una cuenta sin claim rol no lee ni escribe su propia cantidad', async () => {
+    /* Mismo procedimiento que orden/S-20c: se le quita el claim a la cuenta admin, se pide un token
+       nuevo, y al terminar se le devuelve. */
+    if (!HAY_LLAVE) return fallar('este caso necesita ROL_TEST_LLAVE: hay que quitar y devolver un claim');
+    const { cargarSdk } = require('../tools/rol.js');
+    const sdk = cargarSdk(LLAVE);
+    const s = await abrir();
+    const uid = s.admin.uid;
+    const previos = (await sdk.auth.getUser(uid)).customClaims || {};
+    const antes = await leerDocPreferencia(s.admin.idToken, PREFERENCIA(uid));
+    try {
+      await sdk.auth.setCustomUserClaims(uid, {});
+      const sinClaim = await refrescar(s.admin.refreshToken);
+      eq(claimsDe(sinClaim).rol, undefined, 'el token nuevo efectivamente no trae el claim');
+      eq(await puedeLeer(sinClaim, PREFERENCIA(uid)), '—', 'sin claim no lee la propia');
+      eq(await escribirCantidad(sinClaim, PREFERENCIA(uid), 25), '—', 'ni escribe su cantidad');
+    } finally {
+      await sdk.auth.setCustomUserClaims(uid, previos);
+      await asignar(sdk, { cuenta: CUENTAS_TEST.admin.user, rol: previos.rol || 'admin' });
+    }
+    const conClaim = await refrescar(s.admin.refreshToken);
+    eq(await leerDocPreferencia(conClaim, PREFERENCIA(uid)), antes, 'y la preferencia quedó como estaba');
+  });
 }
 
 /* ---------- salida ---------- */

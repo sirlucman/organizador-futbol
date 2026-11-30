@@ -48,6 +48,9 @@
     --radius-sm: 8px;
     --radius-field: 16px;   /* radius-lg — la cancha */
     --radius-pill: 9999px;
+    /* El piso táctil del design system, copiado de tokens/spacing.css. Lo usa el paginador del
+       listado de partidos (paginado-partidos TD-11, NFR-004). */
+    --touch-target-min: 48px;
     /* Elevación y movimiento, copiados de tokens/elevation.css y tokens/motion.css. Los usan el
        aviso y la camiseta tocada (posiciones-del-jugador, TD-15). */
     --shadow-floating: 0 12px 32px -8px rgb(17 24 39 / 0.18);
@@ -298,6 +301,46 @@
 
 
   .match-list{ display:flex; flex-direction:column; gap:10px; }
+
+  /* Paginador del listado de partidos (paginado-partidos TD-11). Va sobre el fondo de la página, sin
+     tarjeta ni borde (FR-010): el texto arriba, la fila de paso en el medio y el selector abajo
+     (FR-010a). Sólo tokens existentes: `Button` tertiary del design system para Anterior y
+     Siguiente en la vista ancha (Button.jsx: 48px de alto, 12px 24px, 600 16/24, deshabilitado
+     al 40%), `IconButton` outline de 48px para los números y para las flechas de la vista
+     angosta, y los textos en --slate, que da 9,41:1 sobre --paper (--muted daría 4,41:1, NFR-008).
+
+     Mobile-first: la regla base es la vista angosta —flechas redondas y "Página p de P"— y
+     `min-width: 760px`, el corte que la app ya usa, la cambia por la ancha. Así no queda ningún
+     ancho entre las dos. Los dos juegos de piezas están siempre en el DOM y el CSS muestra uno u
+     otro, para que girar el teléfono cambie la vista sin repintar (S-07e). */
+  .paginador{ display:flex; flex-direction:column; gap: 14px; margin-top: 18px; }
+  .paginador-texto{ margin: 0; font-size: 14px; color: var(--slate); text-align: left; font-variant-numeric: tabular-nums; }
+  .paginador-fila{ display:flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .paginador-paso{ flex: none; display:inline-flex; align-items:center; justify-content:center; width: var(--touch-target-min); height: var(--touch-target-min); padding: 0; border: 1px solid var(--ink); border-radius: var(--radius-pill); background: var(--chalk); color: var(--ink); font: 600 16px/24px var(--font-body); cursor: pointer; transition: background .15s ease; }
+  .paginador-paso:hover:not(:disabled){ background: var(--paper); }
+  .paginador-paso:disabled{ opacity: 0.4; cursor: not-allowed; }
+  .paginador-paso svg{ width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .paginador-paso-texto{ display: none; }
+  .paginador-numeros{ display: none; }
+  .paginador-compacto{ flex: 1; min-width: 0; text-align: center; font-size: 14px; color: var(--slate); font-variant-numeric: tabular-nums; }
+  .paginador-num{ flex: none; display:inline-flex; align-items:center; justify-content:center; width: var(--touch-target-min); height: var(--touch-target-min); padding: 0; border: 1px solid var(--ink); border-radius: var(--radius-pill); background: var(--chalk); color: var(--ink); font: 600 16px/24px var(--font-body); font-variant-numeric: tabular-nums; cursor: pointer; transition: background .15s ease; }
+  .paginador-num:hover{ background: var(--paper); }
+  .paginador-num[aria-current="page"]{ background: var(--pitch-pale); border-color: var(--pitch-pale); color: var(--pitch-deep); }
+  .paginador-elipsis{ color: var(--slate); font-size: 14px; }
+  .paginador-paso:focus-visible, .paginador-num:focus-visible{ outline: 2px solid var(--pitch-light); outline-offset: 1px; }
+  .paginador-tamano{ display:flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .paginador-tamano label{ font-size: 14px; color: var(--slate); }
+  .paginador-select{ min-height: var(--touch-target-min); font-variant-numeric: tabular-nums; }
+  @media (min-width: 760px){
+    .paginador-paso{ width: auto; height: auto; min-height: var(--touch-target-min); padding: 12px 24px; border-radius: var(--radius-card); }
+    .paginador-paso svg{ display: none; }
+    .paginador-paso-texto{ display: inline; }
+    .paginador-numeros{ flex: 1; min-width: 0; display:flex; justify-content: center; align-items: center; gap: 8px; }
+    .paginador-compacto{ display: none; }
+  }
+  /* Fuera de la vista pero leído por los lectores de pantalla: la región que anuncia el texto
+     "Mostrando…" al cambiar de página (FR-035). */
+  .solo-lector{ position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
   .match-card{ background: var(--chalk); border: 1px solid var(--paper-line); border-radius: var(--radius-card); padding: 16px 18px; display:flex; flex-direction:column; gap: 12px; cursor:pointer; transition: box-shadow .15s ease; }
   .match-card:hover{ box-shadow: 0 4px 10px rgba(0,0,0,0.08); }
   /* flex-wrap: el grupo derecho (chip de estado + acciones de admin) se comprime por flex-shrink,
@@ -1337,7 +1380,9 @@
         <div style="flex:1"></div>
         <button class="btn-primary admin-only" id="btnNuevoPartido">+ Nuevo partido</button>
       </div>
-      <div class="match-list" id="matchList"></div>
+      <div class="match-list" id="matchList" tabindex="-1"></div>
+      <div id="matchPaginador"></div>
+      <p id="matchPaginadorAnuncio" class="solo-lector" aria-live="polite"></p>
     </div>
 
     <div id="matchDetailView" style="display:none;">
@@ -1546,22 +1591,35 @@
 
   // Preferencia de orden del listado de la cuenta logueada (orden-por-columnas TD-02). Es la
   // única parte de la app que sabe en qué colección vive y que la direcciona por la cuenta; el
-  // resto sólo conoce leer()/guardar(valor). Va aparte de window.storage porque ese documento es
-  // de una cuenta y no del grupo. `leer` devuelve null sin sesión, sin documento o ante un error;
-  // `guardar` no traga el error, igual que window.storage.set: el arrastre lo necesita (FR-047).
+  // resto sólo conoce leer()/guardar(valor)/guardarPartidosPorPagina(n). Va aparte de
+  // window.storage porque ese documento es de una cuenta y no del grupo.
+  //
+  // El documento guarda dos cosas en dos campos: el orden de Jugadores en `value` y la cantidad de
+  // partidos por página en `partidosPorPagina` (paginado-partidos TD-02). Las dos escrituras van con
+  // `merge`, así que cada una toca sólo su campo y ninguna pisa a la otra, ni desde otra pestaña de
+  // la misma cuenta (FR-043, FR-044). `leer` devuelve `{ value, partidosPorPagina }` con lo que haya,
+  // o null sin sesión, sin documento o ante un error; los dos `guardar` no tragan el error, igual que
+  // window.storage.set: el arrastre lo necesita (orden-por-columnas FR-047).
   window.preferenciaDeOrden = {
     leer: async () => {
       const cuenta = auth && auth.currentUser;
       if(!db || !cuenta) return null;
       try{
         const doc = await db.collection('preferenciasOrden').doc(cuenta.uid).get();
-        return doc.exists ? doc.data().value : null;
+        if(!doc.exists) return null;
+        const d = doc.data();
+        return { value: d.value, partidosPorPagina: d.partidosPorPagina };
       }catch(e){ console.error('Firestore get error (preferencia de orden):', e); return null; }
     },
     guardar: async (valor) => {
       const cuenta = auth && auth.currentUser;
       if(!db || !cuenta) throw new Error('Sin sesión: no se puede guardar la preferencia de orden');
-      await db.collection('preferenciasOrden').doc(cuenta.uid).set({ value: valor });
+      await db.collection('preferenciasOrden').doc(cuenta.uid).set({ value: valor }, { merge: true });
+    },
+    guardarPartidosPorPagina: async (n) => {
+      const cuenta = auth && auth.currentUser;
+      if(!db || !cuenta) throw new Error('Sin sesión: no se puede guardar la cantidad por página');
+      await db.collection('preferenciasOrden').doc(cuenta.uid).set({ partidosPorPagina: n }, { merge: true });
     }
   };
 
@@ -1987,6 +2045,11 @@
   let ordenManualCuenta = [];
 
   let currentMatchId = null;
+  // paginado-partidos TD-03 — la página del listado de partidos y cuántos partidos entran en cada
+  // una. Viven sólo en memoria (TC-003): abrir un partido y volver las conserva (FR-051), recargar
+  // las pierde (FR-050). La cantidad sale de la preferencia de la cuenta al arrancar (FR-041).
+  let paginaPartidos = 1;
+  let partidosPorPagina = 10;
   // Id del partido cuya fecha se edita en la ventana de partido, o null = modo alta. Sólo lo
   // escriben abrirVentanaPartido y cerrarVentanaPartido (EDITAR_FECHA_PARTIDO Plan TD-05).
   let partidoEditandoFecha = null;
@@ -2348,7 +2411,10 @@
     motorConfig = admin ? normalizeMotorConfig(leerJson('motorConfig', null)) : defaultMotorConfig();
     // El orden de la cuenta, antes del primer pintado (orden-por-columnas FR-054). Lo que no se
     // entiende cae a Manual sin avisar ni reescribir nada (FR-043, FR-055, FR-056).
-    ({ modo: ordenActivo, ordenManual: ordenManualCuenta } = normalizarPreferenciaOrden(crudo.preferenciaOrden));
+    ({ modo: ordenActivo, ordenManual: ordenManualCuenta } = normalizarPreferenciaOrden(crudo.preferenciaOrden && crudo.preferenciaOrden.value));
+    // La cantidad de partidos por página viaja en la misma lectura (paginado-partidos TD-09,
+    // TC-010). Sin documento, ante un error o con un valor que no es una de las cuatro, 10 (FR-042, FR-046).
+    partidosPorPagina = normalizarPartidosPorPagina(crudo.preferenciaOrden && crudo.preferenciaOrden.partidosPorPagina);
 
     // Puntaje ("scores") por jugador nunca falta en memoria (aunque esté vacío), para que
     // computeAvg/puntajeEnPosicion sigan funcionando igual para "jugador" (que no lo carga —
@@ -2883,6 +2949,15 @@
       if(typeof id === 'string' && !ordenManual.includes(id)) ordenManual.push(id); // FR-038
     });
     return { modo, ordenManual };
+  }
+
+  // paginado-partidos TD-04 / TC-040 — la cantidad de partidos por página leída de la preferencia
+  // se acepta sólo si es exactamente una de las cuatro (`includes` compara con ===): un texto, un
+  // decimal, un número de más o un valor ausente dan 10, sin reescribir nada (FR-042). Lo que no es
+  // una de las cuatro nunca llega a un texto ni a un atributo (TC-041).
+  const OPCIONES_POR_PAGINA = [10, 25, 50, 100];
+  function normalizarPartidosPorPagina(crudo){
+    return OPCIONES_POR_PAGINA.includes(crudo) ? crudo : 10;
   }
 
   // FR-031 — `ids` es el plantel completo en el orden activo; el arrastrado queda inmediatamente
@@ -6937,6 +7012,10 @@
   const ICON_INTERCAMBIAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path class="relleno" d="M12 6A4 4 0 0 0 16 2L20.38 3.46A2 2 0 0 1 21.72 5.69L21.14 9.16A1 1 0 0 1 20.15 10H18V20A2 2 0 0 1 16 22H12Z"/><path d="M20.38 3.46 16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z"/></svg>';
   const ICON_ATENCION = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>';
   const ICON_CHEVRON = '<svg class="chip-estrategia-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+  // `chevron-left` y `chevron-right` de Lucide 0.544.0, sin cambios: las flechas del paginador en la
+  // vista angosta (paginado-partidos TD-07, FR-012c).
+  const ICON_CHEVRON_IZQ = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>';
+  const ICON_CHEVRON_DER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
   /* El mismo trazo del chevron del combo de estrategia, con su propia clase: el del combo está
      posicionado en absoluto dentro del `<select>` y acá va en el flujo, al final del rótulo. */
   const ICON_CHEVRON_RECEIPT = '<svg class="panel-receipt-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
@@ -7578,11 +7657,49 @@
     aplicarMobTab(tab);
   };
 
+  /* paginado-partidos TD-05 — lo que decide qué se ve del listado de partidos. Son puras: no leen
+     ni escriben estado (TC-012), así que se prueban en node (tests/paginado.test.js).
+
+     `rangoDePagina` acota la página a [1, P], con P = máx(1, ⌈total / porPagina⌉), y devuelve las
+     posiciones de la primera y la última tarjeta en base 1 (0 y 0 sin partidos, FR-002). Acotar
+     acá es lo que hace que una página que dejó de existir pase a la última (FR-053). */
+  function rangoDePagina(total, porPagina, pagina){
+    const paginas = Math.max(1, Math.ceil(total / porPagina));
+    const p = Math.min(Math.max(1, Math.trunc(pagina) || 1), paginas);
+    const desde = total ? (p - 1) * porPagina + 1 : 0;
+    const hasta = total ? Math.min(p * porPagina, total) : 0;
+    return { pagina: p, paginas, desde, hasta };
+  }
+
+  // FR-015, FR-016b, FR-016c — la primera, la última, la actual con una a cada lado, y tres
+  // seguidas en los extremos; un hueco de una sola página muestra la página, uno mayor un '…'.
+  function numerosDePagina(pagina, paginas){
+    const base = [1, paginas, pagina - 1, pagina, pagina + 1];
+    if(pagina === 1) base.push(3);
+    if(pagina === paginas) base.push(paginas - 2);
+    const numeros = [...new Set(base)].filter(n => n >= 1 && n <= paginas).sort((a, b) => a - b);
+    const salida = [];
+    numeros.forEach((n, i) => {
+      const previo = numeros[i - 1];
+      if(i > 0 && n - previo === 2) salida.push(previo + 1);
+      else if(i > 0 && n - previo > 2) salida.push('…');
+      salida.push(n);
+    });
+    return salida;
+  }
+
+  // FR-011, FR-011a — en singular sólo cuando hay un único partido en total.
+  function textoMostrando(desde, hasta, total){
+    return `Mostrando ${desde}–${hasta} de ${total} ${total === 1 ? 'partido' : 'partidos'}`;
+  }
+
   function renderMatchList(){
     el('matchesListView').style.display = '';
     el('matchDetailView').style.display = 'none';
     const container = el('matchList');
+    const paginador = el('matchPaginador');
     if(matches.length === 0){
+      paginador.innerHTML = ''; // sin partidos, el estado vacío y ningún paginador (FR-020)
       container.innerHTML = `
         <div class="empty-state">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/></svg>
@@ -7591,11 +7708,16 @@
       return;
     }
     const sorted = [...matches].sort((a,b) => b.fecha.localeCompare(a.fecha));
+    // paginado-partidos TD-06 — se dibuja sólo la página actual, cortando la copia ya ordenada (TC-012).
+    // Si el listado se achicó y la página dejó de existir, queda en la última (FR-053); si no, se
+    // conserva el número (FR-052). Crear, borrar y cambiar la fecha repintan por acá.
+    const r = rangoDePagina(sorted.length, partidosPorPagina, paginaPartidos);
+    paginaPartidos = r.pagina;
     /* La tarjeta muestra sólo el tamaño de cancha: el recuento de titulares y suplentes se retiró
        de la lista el 2026-09-07 por decisión del propietario — es un dato del detalle, no de la
        tarjeta. Con eso se fueron las llamadas a `titularesRequeridos` y `contarTitularesSuplentes`
        que vivían acá; las dos funciones siguen en uso en el detalle. */
-    container.innerHTML = sorted.map(m => {
+    container.innerHTML = sorted.slice(r.desde - 1, r.hasta).map(m => {
       return `
         <div class="match-card" onclick="window.__openMatch('${m.id}')">
           <div class="match-card-top">
@@ -7613,6 +7735,40 @@
           ${matchResultSummaryHtml(m)}
         </div>`;
     }).join('');
+    paginador.innerHTML = renderPaginadorPartidos(r, sorted.length);
+  }
+
+  /* paginado-partidos TD-07 — el paginador debajo del listado. Lleva sólo números calculados y
+     textos fijos (TC-041): la cantidad ya pasó por normalizarPartidosPorPagina y los números de
+     los `onclick` salen de `r`. Anterior y Siguiente llevan a la vez la palabra y la flecha, y el
+     CSS muestra una u otra según el ancho (FR-012b, FR-012c); lo mismo los números y "Página p de
+     P" (FR-015, FR-017). Con una sola página, sólo el texto y el selector (FR-019). */
+  function renderPaginadorPartidos(r, total){
+    if(total === 0) return '';
+    const p = r.pagina, P = r.paginas;
+    let fila = '';
+    if(P > 1){
+      const numeros = numerosDePagina(p, P).map(n => n === '…'
+        ? '<span class="paginador-elipsis" aria-hidden="true">…</span>'
+        : `<button type="button" class="paginador-num" aria-label="Página ${n}"${n === p ? ' aria-current="page"' : ''} onclick="window.__irAPaginaPartidos(${n})">${n}</button>`
+      ).join('');
+      fila = `
+        <div class="paginador-fila">
+          <button type="button" class="paginador-paso" aria-label="Página anterior" onclick="window.__irAPaginaPartidos(${p - 1})"${p === 1 ? ' disabled' : ''}><span class="paginador-paso-texto">Anterior</span>${ICON_CHEVRON_IZQ}</button>
+          <span class="paginador-numeros">${numeros}</span>
+          <span class="paginador-compacto">Página ${p} de ${P}</span>
+          <button type="button" class="paginador-paso" aria-label="Página siguiente" onclick="window.__irAPaginaPartidos(${p + 1})"${p === P ? ' disabled' : ''}><span class="paginador-paso-texto">Siguiente</span>${ICON_CHEVRON_DER}</button>
+        </div>`;
+    }
+    const opciones = OPCIONES_POR_PAGINA.map(n => `<option value="${n}"${n === partidosPorPagina ? ' selected' : ''}>${n}</option>`).join('');
+    return `
+      <nav class="paginador" aria-label="Paginación">
+        <p class="paginador-texto">${textoMostrando(r.desde, r.hasta, total)}</p>${fila}
+        <div class="paginador-tamano">
+          <label for="partidosPorPagina">Resultados por página</label>
+          <select id="partidosPorPagina" class="filter-select paginador-select" onchange="window.__cambiarPartidosPorPagina(this.value)">${opciones}</select>
+        </div>
+      </nav>`;
   }
 
   // Resumen del resultado (goles y goleadores por equipo) para la tarjeta del partido en la lista.
@@ -7699,6 +7855,44 @@
     renderMatchesTab();
   }
   window.__loadTestTitulares = loadTestTitulares;
+
+  /* paginado-partidos TD-08 — los dos gestos del paginador. El destino se acota antes de comparar:
+     tocar la página actual, o pedir una que no existe, no repinta ni mueve la vista (S-02b, FR-014).
+     Cambiar la cantidad vuelve a la página 1 (FR-036), repinta antes de guardar y, si guardar falla,
+     no avisa: queda en la consola y la cantidad sigue en pantalla hasta recargar (FR-045, FR-045b,
+     FR-045c), como el orden de Jugadores. */
+  function partidosEnLista(){ return matches.length; }
+
+  // FR-033 a FR-035 — la vista sube al listado, el foco pasa al listado y se anuncia el texto nuevo.
+  // El anuncio se vacía y se escribe en el cuadro siguiente porque una región aria-live no repite
+  // un texto que no cambió (con 48 partidos, pasar de 50 a 100 da el mismo "Mostrando…").
+  function trasCambiarPagina(){
+    const lista = el('matchList');
+    lista.scrollIntoView({ block: 'start' });
+    lista.focus({ preventScroll: true });
+    const r = rangoDePagina(partidosEnLista(), partidosPorPagina, paginaPartidos);
+    const anuncio = el('matchPaginadorAnuncio');
+    anuncio.textContent = '';
+    requestAnimationFrame(() => { anuncio.textContent = textoMostrando(r.desde, r.hasta, partidosEnLista()); });
+  }
+
+  window.__irAPaginaPartidos = function(n){
+    const destino = rangoDePagina(partidosEnLista(), partidosPorPagina, n).pagina;
+    if(destino === paginaPartidos) return;
+    paginaPartidos = destino;
+    renderMatchList();
+    trasCambiarPagina();
+  };
+
+  window.__cambiarPartidosPorPagina = function(crudo){
+    const n = normalizarPartidosPorPagina(Number(crudo));
+    if(n === partidosPorPagina) return;
+    partidosPorPagina = n;
+    paginaPartidos = 1;
+    renderMatchList();
+    trasCambiarPagina();
+    window.preferenciaDeOrden.guardarPartidosPorPagina(n).catch(err => console.error('No se pudo guardar la cantidad por página:', err));
+  };
 
   window.__openMatch = function(id){
     currentMatchId = id;
@@ -8481,7 +8675,11 @@
     resultadoDraft = null;
     editandoResultadoFinalizado = null;
     puntajesOcultos = false; // el ojo vuelve a "visible" con cada cuenta (ocultar-puntajes TD-13, FR-018)
-    ['stats','roster','matchList','convocadosList','teamsSection',
+    // La página y la cantidad del listado de partidos tampoco pasan a la cuenta que entra
+    // (paginado-partidos TD-10, FR-054, FR-055): esa cuenta lee la suya en loadAll (FR-055a).
+    paginaPartidos = 1;
+    partidosPorPagina = 10;
+    ['stats','roster','matchList','matchPaginador','matchPaginadorAnuncio','convocadosList','teamsSection',
      'estrategiaCards','rulesList','rulesHint'].forEach(id => {
       const node = el(id);
       if(node) node.innerHTML = '';

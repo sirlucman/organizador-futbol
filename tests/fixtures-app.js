@@ -419,7 +419,7 @@ function agregarDatosDeIntercambio(datos) {
    y los tres <script> del CDN de Firebase se bloquean con page.route. Tiene que
    ser una función serializable —nada de closures sobre el módulo— y recibir un
    único argumento, que es lo que admite addInitScript. */
-function fakeFirebase({ datos, rol, jugadorId, claimAusente, refrescoTrae, refrescoFalla, refrescoDemora, sinSesion, lecturaDemora, escrituraFalla, uid = 'u-test' }) {
+function fakeFirebase({ datos, rol, jugadorId, claimAusente, refrescoTrae, refrescoFalla, refrescoDemora, sinSesion, lecturaDemora, escrituraFalla, fallarLecturasDe, uid = 'u-test' }) {
   const docs = datos;
   /* Registro de escrituras. La cancha es presentación pura y no debe agregar ni un campo nuevo a
      lo que se persiste (Spec de la cancha, NFR-006): con esto un escenario puede abrir la
@@ -446,10 +446,24 @@ function fakeFirebase({ datos, rol, jugadorId, claimAusente, refrescoTrae, refre
            Firestore la espera dura ~620 ms de mediana, y con el doble es cero, así que sin esto un
            escenario tendría que ganarle una carrera a su propia aplicación. */
         if (lecturaDemora) await new Promise(r => setTimeout(r, lecturaDemora));
+        /* `fallarLecturasDe` hace que toda lectura de esa colección tire desde el arranque, como
+           una red caída (paginado-partidos S-04a). `window.__fallarLecturasDe` hace lo mismo pero
+           se puede prender a mitad del escenario, después de un cambio de cuenta (S-06b): se
+           consulta en cada lectura. La lectura se cuenta igual, porque se intentó. */
+        if (fallarLecturasDe === col || window.__fallarLecturasDe === col) throw new Error('no se pudo leer');
         const value = docs[key];
-        return value === null || value === undefined ? { exists: false, data: () => ({}) } : { exists: true, data: () => ({ value }) };
+        const campos = docs[`campos:${key}`] || {};
+        const conValue = !(value === null || value === undefined);
+        if (!conValue && !Object.keys(campos).length) return { exists: false, data: () => ({}) };
+        return { exists: true, data: () => (conValue ? { value, ...campos } : { ...campos }) };
       },
-      set: async (obj) => {
+      /* Campos además de `value` (paginado-partidos TD-13): un documento puede tener otros campos,
+         que viven en `docs['campos:<clave>']` y se siembran igual, con
+         `datos['campos:preferenciasOrden/u-test'] = { partidosPorPagina: 50 }`. Con
+         `{ merge: true }` la escritura toca sólo los campos que trae, y sin `merge` reemplaza el
+         documento entero, como el SDK. `window.__ultimosDocs[clave]` sigue siendo el `value`, para
+         los escenarios que ya lo leen como texto; el resto queda en `window.__ultimosCampos`. */
+      set: async (obj, opciones) => {
         /* `escrituraFalla` hace que TODA escritura tire, como una red caída o un permiso negado. La
            pide el intercambio de colores (S-07c): la Spec fija que ante un guardado fallido la
            aplicación se comporte como con cualquier otra edición, y eso sólo se puede ver si el
@@ -459,9 +473,18 @@ function fakeFirebase({ datos, rol, jugadorId, claimAusente, refrescoTrae, refre
         /* Además de la clave, el CONTENIDO. La rebanada 2 necesita comprobar no sólo que se
            escribió, sino QUÉ: que el conjunto de campos del partido no creció y que
            `posicionAsignada` quedó igual (Spec del arrastre, NFR-005, TC-012). */
+        const { value, ...resto } = obj || {};
+        if (opciones && opciones.merge) {
+          if (obj && 'value' in obj) docs[key] = value;
+          docs[`campos:${key}`] = { ...(docs[`campos:${key}`] || {}), ...resto };
+        } else {
+          docs[key] = value;
+          docs[`campos:${key}`] = { ...resto };
+        }
         window.__ultimosDocs = window.__ultimosDocs || {};
-        window.__ultimosDocs[key] = obj && obj.value;
-        docs[key] = obj && obj.value;
+        window.__ultimosDocs[key] = docs[key];
+        window.__ultimosCampos = window.__ultimosCampos || {};
+        window.__ultimosCampos[key] = { ...docs[`campos:${key}`] };
       },
     };
   };
@@ -490,6 +513,8 @@ function fakeFirebase({ datos, rol, jugadorId, claimAusente, refrescoTrae, refre
                      pantalla de carga lo estira para poder medirla
        uid           el `uid` de la cuenta ('u-test' por default). Dos escenarios con uid distinto
                      sobre los mismos datos son dos cuentas (orden-por-columnas S-03c)
+       fallarLecturasDe  el nombre de una colección cuyas lecturas tiran desde el arranque
+                     (paginado-partidos S-04a)
 
      `currentUser` queda con la cuenta desde que `onAuthStateChanged` la entrega, como en el SDK:
      es de donde la preferencia de orden saca el `uid` (orden-por-columnas TD-02).
@@ -498,13 +523,15 @@ function fakeFirebase({ datos, rol, jugadorId, claimAusente, refrescoTrae, refre
      `signOut` lo llama con null —que es lo que hace el SDK, y lo único que lleva a la aplicación
      por `onAuthChange(null)`— y `window.__entrarComo(rol)` entrega una cuenta nueva con ese claim,
      como si otra persona se logueara en la misma pestaña. Hasta el primer `signOut` nada cambia:
-     ningún escenario anterior cierra sesión. */
+     ningún escenario anterior cierra sesión. `window.__entrarComo(rol, uid)` entra además con
+     otro `uid`, o sea con otra preferencia (paginado-partidos S-06); sin `uid` reusa el actual. */
   let usuarioActual = null;
+  let uidActual = uid;
   let alCambiar = null;
   let rolActual = rol;
   let sinClaim = claimAusente;
   const cuenta = () => ({
-    uid,
+    uid: uidActual,
     getIdTokenResult: async (forzado) => {
       if (forzado) {
         window.__refrescos++;
@@ -526,8 +553,9 @@ function fakeFirebase({ datos, rol, jugadorId, claimAusente, refrescoTrae, refre
     signOut: async () => { usuarioActual = null; if (alCambiar) alCambiar(null); },
     onAuthStateChanged: (cb) => { alCambiar = cb; sinSesion ? cb(null) : cb(usuarioActual = cuenta()); },
   });
-  window.__entrarComo = (nuevoRol) => {
+  window.__entrarComo = (nuevoRol, nuevoUid) => {
     rolActual = nuevoRol;
+    if (nuevoUid) uidActual = nuevoUid;
     sinClaim = false;
     if (alCambiar) alCambiar(usuarioActual = cuenta());
   };
