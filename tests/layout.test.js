@@ -753,6 +753,13 @@ function nombresEnOrdenBase() {
   return players.sort((a, b) => (a.apellido + a.nombre).localeCompare(b.apellido + b.nombre))
     .map(p => ((p.nombre || '') + ' ' + (p.apellido || '')).trim());
 }
+/* Una preferencia en Manual cuyo orden manual es el orden base al revés: distinta de lo que se
+   ve sin preferencia, para que perderla se note (orden/S-21b). */
+function ordenManualInvertido() {
+  const players = JSON.parse(docsDesde().players);
+  const ids = players.sort((a, b) => (a.apellido + a.nombre).localeCompare(b.apellido + b.nombre)).map(p => p.id).reverse();
+  return JSON.stringify({ modo: 'manual', ordenManual: ids });
+}
 
 const FILA_ORDEN = nombre => `.roster .row:has(.row-name:text-is(${JSON.stringify(nombre)}))`;
 async function arrastrarFila(page, origen, destino) {
@@ -4440,6 +4447,43 @@ const ESCENARIOS = [
       const a1200 = nombresDe(await ancha.evaluate(LEER_LISTADO_ORDEN));
       await ancha.close();
       if (JSON.stringify(a1200) !== JSON.stringify(a390)) problemas.push('el mismo arrastre a 1200px dio otro resultado que a 390px (orden/S-05h)');
+      return problemas;
+    } },
+
+  /* La cuenta tiene guardado un orden manual (el orden base al revés) y la lectura de su
+     preferencia falla desde el arranque. Ni elegir una columna ni soltar una fila pueden
+     escribir: lo que escribirían es un orden manual que esa sesión nunca leyó (FR-059). Para
+     S-21b, la recarga arranca con lo último que haya escrito esta página, o con lo sembrado
+     si no escribió nada: así ve lo mismo que vería Firestore. */
+  { clave: 'orden-lectura-falla', rol: 'jugador', nombre: 'si falla leer la preferencia, el orden no se escribe',
+    anchos: [1200], spec: ['orden/S-21', 'orden/S-21a', 'orden/S-21b'],
+    doble: { fallarLecturasDe: 'preferenciasOrden' },
+    transformarDatos(datos) { datos['preferenciasOrden/u-test'] = ordenManualInvertido(); },
+    async preparar(page) { await irAPestania(page, 'Jugadores'); },
+    async comprobar(page) {
+      const problemas = [];
+      await page.evaluate(() => { window.__escrituras_base = window.__escrituras.length; });
+      /* S-21: tocar PJ ordena en pantalla, sin aviso y sin escribir. */
+      await page.click(TITULO_ORDEN('pj'));
+      problemas.push(...revisarOrdenNumerico((await page.evaluate(LEER_LISTADO_ORDEN)).filas, 'pj', 'desc', 'PJ con la lectura fallida (orden/S-21)'));
+      let e = await estadoDelOrden(page);
+      if (e.escrituras.length) problemas.push(`con la lectura fallida, tocar PJ escribió ${JSON.stringify(e.escrituras)}: no tendría que escribir nada (orden/S-21)`);
+      if (e.aviso) problemas.push(`con la lectura fallida, tocar PJ mostró el aviso ${JSON.stringify(e.aviso)} (orden/S-21)`);
+      /* S-21a: soltar una fila cambia la lista en pantalla, sin escribir ni avisar. */
+      const antes = nombresDe(await page.evaluate(LEER_LISTADO_ORDEN));
+      await arrastrarFila(page, antes[2], antes[0]);
+      const despues = nombresDe(await page.evaluate(LEER_LISTADO_ORDEN));
+      if (despues[0] !== antes[2]) problemas.push(`el jugador soltado tendría que quedar primero en pantalla y quedó ${despues[0]} (orden/S-21a)`);
+      e = await estadoDelOrden(page);
+      if (e.escrituras.length) problemas.push(`con la lectura fallida, soltar una fila escribió ${JSON.stringify(e.escrituras)}: no tendría que escribir nada (orden/S-21a)`);
+      if (e.aviso) problemas.push(`con la lectura fallida, soltar una fila mostró el aviso ${JSON.stringify(e.aviso)} (orden/S-21a)`);
+      /* S-21b: al recargar con la lectura sana, el orden manual guardado sigue intacto. */
+      const recargada = await abrirOtraPagina(page, { rol: 'jugador', datos: datosConPreferencia(e.preferencia || ordenManualInvertido()) });
+      const r = await recargada.evaluate(LEER_LISTADO_ORDEN);
+      await recargada.close();
+      const esperado = nombresEnOrdenBase().reverse();
+      if (r.conIndicador.length) problemas.push(`al recargar tendría que estar en Manual y hay indicador en ${r.conIndicador.join(', ')} (orden/S-21b)`);
+      if (JSON.stringify(nombresDe(r)) !== JSON.stringify(esperado)) problemas.push(`al recargar el orden manual guardado ya no está: empieza ${nombresDe(r).slice(0, 3).join(', ')}… y tendría que empezar ${esperado.slice(0, 3).join(', ')}… (orden/S-21b)`);
       return problemas;
     } },
 
