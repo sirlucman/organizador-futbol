@@ -2885,6 +2885,15 @@
     return { modo, ordenManual };
   }
 
+  // paginado-partidos TD-04 / TC-040 — la cantidad de partidos por página leída de la preferencia
+  // se acepta sólo si es exactamente una de las cuatro (`includes` compara con ===): un texto, un
+  // decimal, un número de más o un valor ausente dan 10, sin reescribir nada (FR-042). Lo que no es
+  // una de las cuatro nunca llega a un texto ni a un atributo (TC-041).
+  const OPCIONES_POR_PAGINA = [10, 25, 50, 100];
+  function normalizarPartidosPorPagina(crudo){
+    return OPCIONES_POR_PAGINA.includes(crudo) ? crudo : 10;
+  }
+
   // FR-031 — `ids` es el plantel completo en el orden activo; el arrastrado queda inmediatamente
   // antes del destino. Soltar sobre sí mismo o un id que no está devuelve `ids` sin cambios.
   function ordenManualTrasSoltar(ids, arrastradoId, destinoId){
@@ -7577,6 +7586,42 @@
     mobTabState.tab = tab;
     aplicarMobTab(tab);
   };
+
+  /* paginado-partidos TD-05 — lo que decide qué se ve del listado de partidos. Son puras: no leen
+     ni escriben estado (TC-012), así que se prueban en node (tests/paginado.test.js).
+
+     `rangoDePagina` acota la página a [1, P], con P = máx(1, ⌈total / porPagina⌉), y devuelve las
+     posiciones de la primera y la última tarjeta en base 1 (0 y 0 sin partidos, FR-002). Acotar
+     acá es lo que hace que una página que dejó de existir pase a la última (FR-053). */
+  function rangoDePagina(total, porPagina, pagina){
+    const paginas = Math.max(1, Math.ceil(total / porPagina));
+    const p = Math.min(Math.max(1, Math.trunc(pagina) || 1), paginas);
+    const desde = total ? (p - 1) * porPagina + 1 : 0;
+    const hasta = total ? Math.min(p * porPagina, total) : 0;
+    return { pagina: p, paginas, desde, hasta };
+  }
+
+  // FR-015, FR-016b, FR-016c — la primera, la última, la actual con una a cada lado, y tres
+  // seguidas en los extremos; un hueco de una sola página muestra la página, uno mayor un '…'.
+  function numerosDePagina(pagina, paginas){
+    const base = [1, paginas, pagina - 1, pagina, pagina + 1];
+    if(pagina === 1) base.push(3);
+    if(pagina === paginas) base.push(paginas - 2);
+    const numeros = [...new Set(base)].filter(n => n >= 1 && n <= paginas).sort((a, b) => a - b);
+    const salida = [];
+    numeros.forEach((n, i) => {
+      const previo = numeros[i - 1];
+      if(i > 0 && n - previo === 2) salida.push(previo + 1);
+      else if(i > 0 && n - previo > 2) salida.push('…');
+      salida.push(n);
+    });
+    return salida;
+  }
+
+  // FR-011, FR-011a — en singular sólo cuando hay un único partido en total.
+  function textoMostrando(desde, hasta, total){
+    return `Mostrando ${desde}–${hasta} de ${total} ${total === 1 ? 'partido' : 'partidos'}`;
+  }
 
   function renderMatchList(){
     el('matchesListView').style.display = '';

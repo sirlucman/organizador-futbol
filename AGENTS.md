@@ -218,6 +218,7 @@ node tests/fecha.test.js                  # editar la fecha: qué fecha es váli
 node tests/puestos.test.js                # los ocho puestos: catálogo, motor, ficha, bloqueo, cancha, lo guardado
 node tests/orden.test.js                  # el orden del listado: comparador, preferencia leída, soltado, títulos
 node tests/intercambio.test.js            # el intercambio de puesto: la regla, el toque, la escritura, los avisos
+node tests/paginado.test.js               # el paginado de partidos: rango, números, cantidad leída, las dos preferencias
 node tests/layout.test.js                 # el layout responsive (Principio V)
 LAYOUT_STRICT=1 node tests/layout.test.js # en CI: la ausencia de Playwright falla
 node tests/sesion.test.js                 # el rol desde el claim del token: fail-closed, refresco acotado
